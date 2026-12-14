@@ -84,8 +84,10 @@ function el(tag,cl,txt,parent){
     if(parent)parent.appendChild(e);
     return e;
 }
+const tones=['#86452e','#594889','#20605d','#774465','#36597c','#756032'];
 function avatar(item,parent){
-    let a=el('span','avatar',item.icon?'':item.who.slice(0,1).toUpperCase(),parent);
+    const initials=item.icon?'':item.who.split(/\s+/,parent.className==='sub'?1:2).map(s=>String.fromCodePoint(s.codePointAt(0)||66)).join('').toUpperCase();
+    const a=el('span','avatar',initials,parent);
     if(item.icon)a.style.backgroundImage=item.icon;
     return a;
 }
@@ -97,6 +99,11 @@ function info(item,parent){
 }
 function card(item,big,parent){
     const block=el('div','card'+(big?' hero':item.profile?' person':''),'',parent);
+    if(!item.icon||!item.pic){
+        let tone=0;
+        for(const letter of item.who)tone=(tone*31+letter.codePointAt(0))%tones.length;
+        block.style.setProperty('--tone',tones[tone]);
+    }
     block.setAttribute('role','button');
     if(item.profile){
         avatar(item,block);
@@ -123,12 +130,36 @@ function card(item,big,parent){
     }
     return block;
 }
+function hint(parent,key,action){
+    const pair=el('span','hint','',parent);
+    el('kbd','',key,pair);
+    el('span','',action,pair);
+}
+function help(showFavorite){
+    const tip=root.getElementById('tip');
+    tip.replaceChildren();
+    hint(tip,'←','Меню');
+    if(showFavorite)hint(tip,'Удержать ОК','Избранное');
+}
+function position(){
+    const track=root.getElementById('track'),thumb=root.getElementById('thumb');
+    const total=scroller.scrollHeight,visible=scroller.clientHeight;
+    track.hidden=!(total>visible+1);
+    if(!track.hidden){
+        const height=Math.max(6,100*visible/total);
+        thumb.style.height=height+'%';
+        thumb.style.top=(100-height)*scroller.scrollTop/(total-visible)+'%';
+    }
+    const clock=root.getElementById('clock'),d=new Date();
+    const time=String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+    if(clock.textContent!==time)clock.textContent=time;
+}
 function empty(head,message,action){
     scroller.replaceChildren();
     const box=el('div','empty','',scroller);
     el('h1','',head,box);el('p','',message,box);
     el('div','action',action,box);
-    root.getElementById('tip').textContent='←   Меню';
+    help(false);position();
 }
 function select(i){
     const last=nodes[idx];
@@ -141,23 +172,24 @@ function select(i){
     if(idx===0)scroller.scrollTop=0;
     else if(y<scroller.scrollTop+8||bottom>scroller.scrollTop+scroller.clientHeight-7)
         scroller.scrollTop=Math.max(0,y-18);
-    const clock=root.getElementById('clock'),d=new Date();
-    clock.textContent=String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+    position();
 }
 function render(){
     scroller.replaceChildren();nodes=[];
     hero=(mode===1&&entries.length>1)||mode===9;
     cols=mode===2?4:3;
-    root.getElementById('tip').textContent='Удержать ОК   ·   Избранное';
+    help(true);
     if(mode===8&&entries.length)root.getElementById('section').textContent=entries[0].who;
     if(hero)nodes.push(card(entries[0],true,scroller));
     if(mode===9&&entries.length===1){
         nodes[0].classList.add('single');
-        el('div','postHelp','ОК   Открыть       ·       ←   Меню       ·       Назад   К списку',scroller);
+        const footer=el('div','postHelp','',scroller);
+        hint(footer,'ОК',entries[0].player?'Смотреть':'Открыть запись');
+        hint(footer,'Назад','К списку');
         select(0);return;
     }
     const section=el('div','divider',mode===1?'В ленте':mode===2?'Мои авторы':mode===3?'Видео из ленты':'Публикации',scroller);
-    el('span','count',mode===2?plural(entries.length,'автор','автора','авторов'):plural(entries.length,'запись','записи','записей'),section);
+    el('span','count',mode===2?plural(entries.length,'автор','автора','авторов'):mode===3?entries.length+' видео':plural(entries.length,'запись','записи','записей'),section);
     const grid=el('div','grid'+(mode===2?' subs':''),'',scroller);
     for(let i=hero?1:0;i<entries.length;i++)nodes.push(card(entries[i],false,grid));
     if(mode!==2&&mode!==9){
@@ -229,6 +261,8 @@ function mount(section,index,css,logo){
     el('span','',({1:'Главная',2:'Подписки',3:'Видео',8:'Автор',9:'Запись'})[section],head).id='section';
     el('span','','',head).id='tip';el('span','','',head).id='clock';
     scroller=el('div','','',panel);scroller.id='scroll';
+    const track=el('div','','',panel);track.id='track';track.setAttribute('aria-hidden','true');
+    el('div','','',track).id='thumb';
     panel.classList.toggle('away',menu);
     empty('Загружаем публикации…','Можно открыть меню кнопкой ←','');
     document.body.appendChild(host);

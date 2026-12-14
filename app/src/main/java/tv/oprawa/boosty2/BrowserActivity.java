@@ -76,6 +76,9 @@ public final class BrowserActivity extends Activity {
     private SettingsView settings;
     private LocalDownloads downloads;
     private LocalPlayer localPlayer;
+    private NativePlayer nativePlayer;
+    private int pickRequest;
+    private boolean background;
     private final SlidingStats stats=new SlidingStats();
     private LinearLayout loading;
     private TextView notice, origin, metrics, status;
@@ -215,6 +218,10 @@ public final class BrowserActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setUseWideViewPort(true);s.setLoadWithOverviewMode(true);
         s.setSupportMultipleWindows(false);s.setMediaPlaybackRequiresUserGesture(true);
+        if(androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)){
+            androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web,asset("media.js"),
+                    java.util.Collections.singleton("https://boosty.to"));
+        }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,true);
         web.setDownloadListener((url,userAgent,disposition,mime,length)->{
             if(disposed||isFinishing()||page==null||page.section!=SITE||video!=null)return;
@@ -228,6 +235,7 @@ public final class BrowserActivity extends Activity {
             }
             @Override public void onPageStarted(WebView w,String url,Bitmap icon){
                 if(disposed)return;
+                pickRequest++;
                 generation++;mounted=false;
                 String host=Uri.parse(url).getHost();
                 boolean local=url.startsWith(Destinations.SITE);
@@ -241,6 +249,7 @@ public final class BrowserActivity extends Activity {
                 if(r.isForMainFrame()&&error.getErrorCode()!=ERROR_UNKNOWN)offline();
             }
             @Override public boolean onRenderProcessGone(WebView w,RenderProcessGoneDetail detail){
+                if(nativePlayer!=null){nativePlayer.close();nativePlayer=null;}
                 disposed=true;generation++;leaveVideo(false);stage.removeView(w);w.destroy();
                 new AlertDialog.Builder(BrowserActivity.this).setTitle("Окно Boosty было закрыто")
                     .setMessage("Открыть каталог заново?").setPositiveButton("Открыть",(d,i)->recreate())
@@ -254,7 +263,7 @@ public final class BrowserActivity extends Activity {
                 progress.setVisibility(value>=100||video!=null?View.GONE:View.VISIBLE);
             }
             @Override public void onShowCustomView(View view,CustomViewCallback callback){
-                if(video!=null){callback.onCustomViewHidden();return;}
+                if(video!=null||nativePlayer!=null||background){callback.onCustomViewHidden();return;}
                 video=view;customDone=callback;menu=false;mouse=false;
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 hideNotice.run();rail.setVisibility(View.GONE);progress.setVisibility(View.GONE);
@@ -317,6 +326,7 @@ public final class BrowserActivity extends Activity {
         });
     }
     private void visit(Place next,boolean push){
+        pickRequest++;
         if(next.url==null)holdCatalog();
         if(push&&page!=null){stack.push(page);if(stack.size()>14)stack.removeLast();}
         if(page!=null&&page.section==SITE&&next!=page)pauseMedia();
@@ -382,6 +392,7 @@ public final class BrowserActivity extends Activity {
         if(page.section==FAV||page.section==HISTORY)displayLibrary(saved.index());
     }
     private void setMenu(boolean show){
+        if(show&&playing!=null&&video==null&&nativePlayer==null)cancelPick();
         hideNotice.run();menu=show;mouse=false;
         int active=page.section<=SETTINGS?page.section:HOME;
         selected=active;
@@ -420,7 +431,7 @@ public final class BrowserActivity extends Activity {
             try{
                 JSONArray r=new JSONArray(raw);
                 int action=r.getInt(0);page.index=Math.max(0,r.getInt(1));
-                if(action==0||video!=null||menu)return;
+                if(action==0||video!=null||nativePlayer!=null||menu||background)return;
                 if(action==1){setMenu(true);return;}
                 Library.Entry item=new Library.Entry(r.optString(3),r.optString(4),r.optString(5),0,0);
                 if(action==4){
@@ -431,7 +442,7 @@ public final class BrowserActivity extends Activity {
                     if(action==3){
                         Library.Entry old=historyEnabled()?library.get(item.path):null;
                         playing=old!=null?old:item;
-                        pointer.centerClick();
+                        pickVideo(playing,-1);
                     }
                     if(action==5)star(item);
                 }
@@ -439,6 +450,76 @@ public final class BrowserActivity extends Activity {
                 if("23".equals(key))hint("Откройте «Сайт Boosty» в меню",3000);
             }
         });
+    }
+    private void pickVideo(Library.Entry item,int part){
+        if(!mounted||page!=loaded||disposed||nativePlayer!=null||video!=null||background)return;
+        final Place here=page;
+        final int request=++pickRequest;
+        String query=LOCAL+" && window.oprawaPick?.("+JSONObject.quote(item.path)+","+Math.max(0,part)+")";
+        web.evaluateJavascript(query,raw->{
+            if(disposed||background||page!=here||pickRequest!=request||video!=null||nativePlayer!=null)return;
+            PlaybackPolicy choice=new PlaybackPolicy();
+            int count=0;
+            try{
+                if(raw!=null&&raw.startsWith("[")&&raw.length()<220000){
+                    JSONArray result=new JSONArray(raw);
+                    count=Math.min(16,result.getInt(0));
+                    JSONArray entries=result.getJSONArray(1);
+                    for(int i=0;i<Math.min(16,entries.length());i++){
+                        JSONArray v=entries.optJSONArray(i);
+                        if(v!=null)choice.add(v.optString(0),v.optString(1));
+                    }
+                }
+            }catch(JSONException ignored){choice.sources.clear();}
+            if(count>1&&part<0){
+                String[] parts=new String[count];
+                for(int n=0;n<count;n++)parts[n]="Видео "+(n+1);
+                android.app.Dialog picker=PlayerMenu.create(this,"Что смотреть?",java.util.Arrays.asList(parts),
+                        -1,i->pickVideo(item,i));
+                picker.setOnCancelListener(d->cancelPick());
+                picker.setOnDismissListener(d->immersive());
+                picker.show();
+                return;
+            }
+            if(choice.sources.isEmpty()){
+                if(part>0){cancelPick();openSitePost(item);return;}
+                pointer.centerClick();
+                return;
+            }
+            final boolean track=part<=0;
+            int start=track?resumeAt():0;
+            if(track&&historyEnabled())library.remember(item);
+            web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('restore')",null);
+            holdCatalog();pauseMedia();web.onPause();
+            web.setVisibility(View.INVISIBLE);rail.setVisibility(View.GONE);
+            progress.setVisibility(View.GONE);hideNotice.run();pointer.stop();
+            String title=item.title+(count>1?"   ·   Видео "+(part+1):"");
+            nativePlayer=new NativePlayer(this,stage,prefs,choice,title,web.getSettings().getUserAgentString(),
+                new NativePlayer.Host(){
+                    @Override public void exit(boolean website){
+                        nativePlayer=null;playing=null;
+                        if(disposed||isFinishing())return;
+                        web.setVisibility(View.VISIBLE);web.requestFocus();
+                        rail.setVisibility(View.VISIBLE);immersive();
+                        if(!background)web.onResume();
+                        if(website)openSitePost(item);
+                        else if(!background)catalogKey("'here'");
+                    }
+                    @Override public void save(int seconds,int length){
+                        if(track&&historyEnabled()&&!disposed)
+                            library.remember(new Library.Entry(item.path,item.title,item.author,seconds,length));
+                    }
+                    @Override public void immersive(){BrowserActivity.this.immersive();}
+                });
+            nativePlayer.open(start*1000L);
+        });
+    }
+    private void openSitePost(Library.Entry item){
+        visit(new Place(SITE,Destinations.fromInput("boosty.to"+item.path)),true);
+    }
+    private void cancelPick(){
+        pickRequest++;playing=null;
+        if(!disposed&&mounted)web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('restore')",null);
     }
     private void openAuthor() {
         EditText text = new EditText(this);
@@ -592,6 +673,7 @@ public final class BrowserActivity extends Activity {
         });
     }
     private void back(){
+        if(nativePlayer!=null){nativePlayer.back();return;}
         if(localPlayer!=null&&localPlayer.visible()){localPlayer.close();return;}
         if(disposed||page==null){finish();return;}
         if(video!=null){
@@ -641,6 +723,10 @@ public final class BrowserActivity extends Activity {
         }else if(e.getRepeatCount()%2==0)catalogKey(Integer.toString(key));
     }
     @Override public boolean dispatchKeyEvent(KeyEvent e){
+        if(nativePlayer!=null){
+            if(nativePlayer.key(e))return true;
+            return super.dispatchKeyEvent(e);
+        }
         if(localPlayer!=null&&localPlayer.visible()){
             if(localPlayer.handle(e))return true;
             return super.dispatchKeyEvent(e);
@@ -695,11 +781,16 @@ public final class BrowserActivity extends Activity {
             "if ("+LOCAL+") window.oprawaPause?.()",null);
     }
     @Override protected void onResume(){
-        super.onResume();if(web!=null&&!disposed)web.onResume();immersive();
+        super.onResume();background=false;
+        if(nativePlayer!=null){nativePlayer.resume();immersive();return;}
+        if(web!=null&&!disposed)web.onResume();immersive();
         if(web!=null&&!disposed&&page==loaded&&mounted&&video==null&&!menu)catalogKey("'here'");
         if(playing!=null){stage.removeCallbacks(bookmark);stage.postDelayed(bookmark,4000);}
     }
     @Override protected void onPause(){
+        background=true;
+        if(nativePlayer!=null)nativePlayer.pause();
+        else if(video==null)cancelPick();
         if(localPlayer!=null&&localPlayer.visible())localPlayer.pause();
         qualityRequest++;
         holdCatalog();
@@ -709,6 +800,7 @@ public final class BrowserActivity extends Activity {
         showMetrics(false);persistCookies();super.onPause();
     }
     @Override protected void onDestroy(){
+        if(nativePlayer!=null){nativePlayer.close();nativePlayer=null;}
         if(localPlayer!=null&&localPlayer.visible())localPlayer.close();
         stage.removeCallbacks(slow);stage.removeCallbacks(bookmark);
         leaveVideo(true);

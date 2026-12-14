@@ -24,7 +24,7 @@ final class LibraryView extends View {
     private static final int[] AVATARS = {
             0xff804230, 0xff534a8e, 0xff216260, 0xff764465, 0xff375b84, 0xff70612f
     };
-    private static final float LEFT = 29, RIGHT = 854, CENTER = (LEFT + RIGHT) / 2;
+    private static final float LEFT = 27, RIGHT = 865, CENTER = (LEFT + RIGHT) / 2;
     private static final int PAGE = 5, TOP = 81, STRIDE = 80, HEIGHT = 72;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
@@ -57,7 +57,10 @@ final class LibraryView extends View {
             if (e.duration > 0) time = PlayerHud.clock(e.position) + "  /  " + PlayerHud.clock(e.duration);
             else time = e.position > 0 ? PlayerHud.clock(e.position) : "";
             progress = e.duration > 0 ? (float) e.position / e.duration : 0;
-            float width = time.isEmpty() ? 655 : 468;
+            if (!time.isEmpty()) {
+                subtitle = author + (e.duration > 0 && e.position == e.duration ? "   ·   Просмотрено" : "   ·   Видео");
+            }
+            float width = time.isEmpty() ? 672 : 482;
             title = shorten(heading, 18, medium, width);
             detail = shorten(subtitle, 14, Typeface.DEFAULT, width);
         }
@@ -216,7 +219,7 @@ final class LibraryView extends View {
         fill.setColor(focus ? ACCENT : 0xff303339);
         c.drawCircle(0, 0, 17, fill);
         fill.setColor(focus ? INK : LIGHT);
-        if (row.post) c.drawPath(play, fill);
+        if (!row.time.isEmpty()) c.drawPath(play, fill);
         else {
             fill.setStrokeWidth(2);
             c.drawLine(-2, -5, 3, 0, fill);
@@ -242,8 +245,8 @@ final class LibraryView extends View {
     }
 
     private void hint(Canvas c, float x, float w, String key, String title) {
-        box(c, x, 496, w, 24, 6, 0xff2b2e33);
-        label(c, key, x + w / 2, 508, 13, LIGHT, medium, Paint.Align.CENTER);
+        box(c, x, 496, w, 24, 6, 0xff2c2f34);
+        label(c, key, x + w / 2, 508, key.equals("←") ? 16 : 13, LIGHT, medium, Paint.Align.CENTER);
         label(c, title, x + w + 9, 508, 14, MUTED, Typeface.DEFAULT, Paint.Align.LEFT);
     }
 
@@ -274,7 +277,7 @@ final class LibraryView extends View {
             }
             hint(c, 146, 34, "ОК", "Открыть");
             hint(c, 285, 116, "Удержать ОК",
-                    favorites ? "Удалить из избранного" : "Добавить в избранное или убрать оттуда");
+                    favorites ? "Убрать из избранного" : "Добавить в избранное или убрать из него");
         }
         c.restore();
     }

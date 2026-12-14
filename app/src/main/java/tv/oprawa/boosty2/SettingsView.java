@@ -16,16 +16,16 @@ import java.util.function.IntConsumer;
 @SuppressLint("ViewConstructor")
 final class SettingsView extends View {
     private static final String[] ROWS = {
-            "Открывать при запуске", "Сохранять историю", "Очистить историю на устройстве",
-            "Загрузки", "Обновить каталог", "Вход и аккаунт на сайте Boosty", "Выйти из приложения"
+            "Открывать при запуске", "Сохранять историю", "Очистить историю",
+            "Загрузки", "Обновить каталог", "Аккаунт на сайте Boosty", "Выйти из приложения"
     };
     private static final String[] HINTS = {
             "Нажимайте ОК, чтобы выбрать раздел для следующего запуска.",
             "Выберите, запоминать ли просмотренные видео на этом устройстве.",
-            "Очистка затронет только историю в этом приложении.",
-            "Открыть или удалить видеофайлы, которые вы скачали через сайт в приложении.",
+            "Удалятся история и позиции просмотра на этом устройстве. Избранное останется.",
+            "Здесь доступны файлы, которые вы скачали через сайт в приложении.",
             "Приложение заново загрузит каталог с сайта Boosty.",
-            "Войти в аккаунт или сменить его можно на сайте Boosty.",
+            "На сайте Boosty можно войти или сменить аккаунт.",
             "Приложение закроется. Вы останетесь в аккаунте Boosty."
     };
     private static final String[] SECTIONS = {"Главная", "Подписки", "Видео"};
@@ -147,8 +147,8 @@ final class SettingsView extends View {
         c.scale(scale, scale);
         label(c, "Настройки", LEFT, 46, 420, 29, WHITE, Paint.Align.LEFT, true);
         label(c, VERSION, 861, 46, 350, 15, MUTED, Paint.Align.RIGHT, true);
-        label(c, "На этом устройстве", LEFT, 89, 420, 16, MUTED, Paint.Align.LEFT, true);
-        label(c, "Приложение", LEFT, 311, 420, 15, MUTED, Paint.Align.LEFT, true);
+        label(c, "На этом устройстве", LEFT, 89, 420, 16, WHITE, Paint.Align.LEFT, true);
+        label(c, "Приложение", LEFT, 308, 420, 16, WHITE, Paint.Align.LEFT, true);
         for (int i = 0; i < ROWS.length; i++) drawRow(c, i);
         box(c, 525, 80, 861, 463, 17, PANEL);
         label(c, "В каталоге", 545, 108, 292, 16, ORANGE, Paint.Align.LEFT, true);
@@ -156,14 +156,19 @@ final class SettingsView extends View {
         key(c, 186, "Удержать ОК", "Избранное");
         brush.setColor(KEY);
         c.drawRect(545, 214, 841, 215, brush);
-        label(c, "В плеере", 545, 241, 292, 16, ORANGE, Paint.Align.LEFT, true);
-        key(c, 267, "ОК", "Просмотр и пауза");
-        key(c, 301, "←     →", "Перемотка на 10 с");
-        key(c, 335, "↑", "Качество и позиция");
-        key(c, 369, "↓", "Курсор");
+        label(c, "В плеере Oprawa", 545, 235, 292, 16, ORANGE, Paint.Align.LEFT, true);
+        key(c, 267, "ОК", "Пуск и пауза");
+        key(c, 301, "←     →", "Шаг 10 с, затем быстрее");
+        key(c, 335, "↑", "Качество");
+        key(c, 369, "↓", "Параметры");
         key(c, 403, "Удержать ОК", "Статистика видео");
         key(c, 437, "Назад", "Вернуться в каталог");
-        label(c, HINTS[selected], LEFT, 502, 829, 15, MUTED, Paint.Align.LEFT, false);
+        box(c, LEFT, 489, LEFT + 31, 515, 7, KEY);
+        label(c, "←", LEFT + 15.5f, 502, 29, 16, WHITE, Paint.Align.CENTER, true);
+        label(c, "Меню", LEFT + 40, 502, 54, 14, MUTED, Paint.Align.LEFT, true);
+        brush.setColor(KEY);
+        c.drawRect(140, 492, 141, 512, brush);
+        label(c, HINTS[selected], 157, 502, 704, 15, MUTED, Paint.Align.LEFT, false);
         c.restore();
     }
 

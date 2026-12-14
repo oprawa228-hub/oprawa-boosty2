@@ -112,6 +112,8 @@ final class TvRail extends View {
         brush.setStyle(Paint.Style.FILL);
         brush.setColor(reveal == 0 ? 0xff101113 : 0xff131517);
         canvas.drawRect(0, 0, width, height, brush);
+        brush.setColor(0xff24262a);
+        canvas.drawRect(width - 1f / density, 0, width, height, brush);
         canvas.clipRect(PAD, 0, width - PAD, height);
         brush.setTextSize(fontSize * rowScale);
         for (int item = SEARCH; item <= SETTINGS; item++) {
@@ -134,9 +136,14 @@ final class TvRail extends View {
             if (item == VIDEO) canvas.drawPath(play, brush);
             canvas.restore();
             if (reveal > 0) {
-                brush.setTypeface(focus ? medium : Typeface.DEFAULT);
+                brush.setTypeface(focus || item == active ? medium : Typeface.DEFAULT);
                 brush.setAlpha(Math.round(reveal * 255));
                 canvas.drawText(LABELS[item], 65, cy - (brush.ascent() + brush.descent()) / 2, brush);
+                if (focus && reveal > .93f) {
+                    float x = width - PAD - 22;
+                    canvas.drawLine(x - 2, cy - 4.5f, x + 2.5f, cy, brush);
+                    canvas.drawLine(x + 2.5f, cy, x - 2, cy + 4.5f, brush);
+                }
             }
         }
         canvas.restore();
