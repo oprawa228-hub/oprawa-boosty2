@@ -1,10 +1,12 @@
 # Boosty 2.0 для Android TV
 
-[Скачать APK](https://github.com/oprawa228-hub/oprawa-boosty2/releases/download/v2.0.0-preview.9/Oprawa-Boosty-2.0.0-preview.9.apk) · [Все версии](https://github.com/oprawa228-hub/oprawa-boosty2/releases) · [Oprawa Home](https://github.com/oprawa228-hub/oprawa-home)
+[Скачать APK](https://github.com/oprawa228-hub/oprawa-boosty2/releases/download/v2.0.0-preview.10/Oprawa-Boosty-2.0.0-preview.10.apk) · [Все версии](https://github.com/oprawa228-hub/oprawa-boosty2/releases) · [Oprawa Home](https://github.com/oprawa228-hub/oprawa-home)
 
 Неофициальное приложение для Android TV и Google TV. Каталог на Kotlin запрашивает ленту, подписки, страницы авторов и записей напрямую у Boosty. При действующем входе и совместимом ответе сервиса приложение открывает эти разделы и запускает видео в AndroidX Media3 без создания WebView. Вход, текстовые публикации, режим сайта и резервный способ загрузки работают через WebView. Нужны Android 8 или новее и актуальный Android System WebView.
 
 Начиная с Preview 8 каталог, меню и настройки на Google TV Streamer рисуются в 4K при выходе 3840 × 2160 и окне Android 1920 × 1080. При переходе на сайт или в плеер экран переключается в штатный режим. Обновляйте поверх Boosty 2.0 без удаления данных.
+
+В Preview 10 каталог сразу переходит к первой видимой строке ленты. При прокрутке приложение повторно использует подготовленные подписи, рисует обложки и аватары прямо в скруглённых областях и пропускает лишнюю заливку под непрозрачной страницей. При возврате на экран 4K приложение заново запрашивает первые кадры.
 
 ## Первый запуск
 

@@ -89,6 +89,9 @@ internal class NativeCatalog(context: Context) : View(context) {
     private val mask = Path()
     private val dest = RectF()
     private val source = Rect()
+    private val textureMatrix = Matrix()
+    private val textureSource = RectF()
+    private val labels = LabelCache()
     private val triangle = Path().apply {
         moveTo(-4f,-6f); lineTo(6f,0f); lineTo(-4f,6f); close()
     }
@@ -142,6 +145,7 @@ internal class NativeCatalog(context: Context) : View(context) {
         invalidate()
     }
     fun suspendArt() {
+        labels.clear()
         artPaused = true
         focus.cancelWait()
         art.pause()
@@ -369,14 +373,15 @@ internal class NativeCatalog(context: Context) : View(context) {
         p.style = Paint.Style.FILL
     }
     private fun label(c: Canvas,text: String,x: Float,y: Float,size: Float,color: Int=WHITE,
-                      width: Float=900f,bold: Boolean=false,center: Boolean=false): Float {
+                      width: Float=900f,bold: Boolean=false,center: Boolean=false) {
         font.textSize = size
         font.typeface = if (bold) Typeface.DEFAULT_BOLD else medium
         font.color = color
         font.textAlign = if (center) Paint.Align.CENTER else Paint.Align.LEFT
-        val s = TextUtils.ellipsize(text,font,width.coerceAtLeast(1f),TextUtils.TruncateAt.END)
-        c.drawText(s,0,s.length,x,y,font)
-        return font.measureText(s,0,s.length)
+        val s = labels.fit(text,size,width,bold) {
+            TextUtils.ellipsize(text,font,width.coerceAtLeast(1f),TextUtils.TruncateAt.END).toString()
+        }
+        c.drawText(s,x,y,font)
     }
     private fun headline(text: String,size: Float,w: Int,lines: Int): StaticLayout {
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
@@ -392,35 +397,43 @@ internal class NativeCatalog(context: Context) : View(context) {
         c.save()
         c.clipPath(mask)
     }
-    private fun bitmap(c: Canvas,b: Bitmap,x: Float,y: Float,w: Float,h: Float) {
+    private fun bitmap(c: Canvas,b: Bitmap,x: Float,y: Float,w: Float,h: Float,
+                       shader: BitmapShader? = null, radius: Float = 0f) {
         val s = min(b.width/w,b.height/h)
         val dx = ((b.width-w*s)/2).roundToInt()
         val dy = ((b.height-h*s)/2).roundToInt()
         source.set(dx,dy,b.width-dx,b.height-dy)
         dest.set(x,y,x+w,y+h)
         p.color = Color.WHITE
-        c.drawBitmap(b,source,dest,p)
+        if (shader == null || source.isEmpty) {
+            c.drawBitmap(b,source,dest,p)
+            return
+        }
+        // Reuse the same center crop, sampling the texture directly inside
+        // the rounded geometry instead of constructing a clip path per tile.
+        textureSource.set(source)
+        textureMatrix.setRectToRect(textureSource,dest,Matrix.ScaleToFit.FILL)
+        shader.setLocalMatrix(textureMatrix)
+        p.shader = shader
+        c.drawRoundRect(dest,radius,radius,p)
+        p.shader = null
     }
     private fun avatar(c: Canvas,item: Card,cx: Float,cy: Float,r: Float) {
-        val b = if (item.avatar.isEmpty()) null else art.get(item.avatar,true)
+        val b = if (item.avatar.isEmpty()) null else art.picture(item.avatar,true)
         if (b == null) {
             p.color = item.tone
             c.drawCircle(cx,cy,r,p)
             label(c,item.initials.ifEmpty {"B"},cx,cy+r*.24f,r*.69f,WHITE,1.8f*r,true,true)
         } else {
-            clip(c,cx-r,cy-r,r*2,r*2,r)
-            bitmap(c,b,cx-r,cy-r,r*2,r*2)
-            c.restore()
+            bitmap(c,b.bitmap,cx-r,cy-r,r*2,r*2,b.shader,r)
         }
     }
-    private fun cover(c: Canvas,item: Card,x: Float,y: Float,w: Float,h: Float) {
-        val b = if (item.cover.isEmpty()) null else art.get(item.cover)
-        if (b != null) bitmap(c,b,x,y,w,h)
+    private fun cover(c: Canvas,item: Card,x: Float,y: Float,w: Float,h: Float,radius: Float=0f) {
+        val b = if (item.cover.isEmpty()) null else art.picture(item.cover,false)
+        if (b != null) bitmap(c,b.bitmap,x,y,w,h,if(radius>0f) b.shader else null,radius)
         else {
-            p.color = item.tone
-            c.drawRect(x,y,x+w,y+h,p)
-            p.color = 0x660d1015
-            c.drawRect(x,y,x+w,y+h,p)
+            box(c,x,y,w,h,radius,item.tone)
+            box(c,x,y,w,h,radius,0x660d1015)
             avatar(c,item,x+w*.55f,y+h/2,min(61f,h*.27f))
         }
     }
@@ -465,8 +478,7 @@ internal class NativeCatalog(context: Context) : View(context) {
             if (focused) ring(c,x,y,w,190f,15f)
             return
         }
-        clip(c,x,y,w,142f,12f)
-        cover(c,item,x,y,w,142f)
+        cover(c,item,x,y,w,142f,12f)
         val badge = if(focused) WHITE else 0xe50a0b0d.toInt()
         val ink = if(focused) BG else WHITE
         if(item.video) {
@@ -476,7 +488,6 @@ internal class NativeCatalog(context: Context) : View(context) {
             box(c,x+w-77,y+107,68f,26f,8f,badge)
             label(c,"Запись",x+w-43,y+124,13f,ink,65f,false,true)
         }
-        c.restore()
         if(focused) ring(c,x,y,w,142f,12f)
         val title = item.line ?: headline(item.entry.title,16f,268,2).also { item.line = it }
         c.save(); c.translate(x,y+151); title.draw(c); c.restore()
@@ -573,7 +584,7 @@ internal class NativeCatalog(context: Context) : View(context) {
                 label(c,name,L,gridY-16,20f,WHITE,600f,true)
                 label(c,""+cards.size,908f-dx,gridY-16,15f,MUTED,50f,false,true)
             }
-            for(i in first until cards.size) {
+            for(i in firstCatalogTile(first,focus.columns,step,gridY,scroll) until cards.size) {
                 val n = i-first
                 val y = gridY+n/focus.columns*step
                 if(y>scroll+546f) break

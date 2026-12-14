@@ -17,6 +17,9 @@ final class UhdStage extends FrameLayout implements SurfaceHolder.Callback2 {
     private SurfaceView output;
     private boolean ready, enabled, failed;
     private final int background;
+    private final Runnable refresh = () -> {
+        if (enabled && ready && !failed && isShown() && hasWindowFocus()) invalidate();
+    };
 
     @SuppressWarnings("deprecation")
     UhdStage(Activity owner, int background) {
@@ -45,6 +48,7 @@ final class UhdStage extends FrameLayout implements SurfaceHolder.Callback2 {
 
     void catalog(boolean show) {
         if (output == null || (show && failed) || enabled == show) return;
+        removeCallbacks(refresh);
         enabled = show;
         ready = false;
         output.setVisibility(show ? VISIBLE : GONE);
@@ -56,9 +60,33 @@ final class UhdStage extends FrameLayout implements SurfaceHolder.Callback2 {
         if (width != 3840 || height != 2160) { fallback(); return; }
         ready = true;
         invalidate();
+        requestFirstFrames();
     }
-    @Override public void surfaceDestroyed(SurfaceHolder holder) { ready = false; invalidate(); }
+    @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        ready = false;
+        removeCallbacks(refresh);
+        invalidate();
+    }
     @Override public void surfaceRedrawNeeded(SurfaceHolder holder) { invalidate(); }
+
+    private void requestFirstFrames() {
+        removeCallbacks(refresh);
+        if (!enabled || !ready || failed || !isShown() || !hasWindowFocus()) return;
+        invalidate();
+        postDelayed(refresh,160);
+        postDelayed(refresh,450);
+        postDelayed(refresh,900);
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) requestFirstFrames(); else removeCallbacks(refresh);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        removeCallbacks(refresh);
+        super.onDetachedFromWindow();
+    }
 
     @Override public void onDescendantInvalidated(View child,View target) {
         super.onDescendantInvalidated(child,target);
@@ -76,6 +104,20 @@ final class UhdStage extends FrameLayout implements SurfaceHolder.Callback2 {
         return super.drawChild(canvas,child,time);
     }
 
+    // NativeCatalog has a solid background. Settings and library start with
+    // drawColor(). Avoid a second 8.3 MP fill only when such a page covers the frame.
+    private boolean hasOpaquePage() {
+        for (int i=0; i<getChildCount(); i++) {
+            View child = getChildAt(i);
+            if (child.getVisibility()!=VISIBLE ||
+                !(child instanceof NativeCatalog || child instanceof LibraryView || child instanceof SettingsView)) continue;
+            if (child.getAlpha()==1f && child.getLeft()==0 && child.getTop()==0 &&
+                child.getWidth()==getWidth() && child.getHeight()==getHeight() &&
+                child.getMatrix().isIdentity() && child.getClipBounds()==null && child.getAnimation()==null) return true;
+        }
+        return false;
+    }
+
     @Override protected void dispatchDraw(Canvas window) {
         if (enabled && ready && !failed && output.getHolder().getSurface().isValid()) {
             if (getWidth()!=1920 || getHeight()!=1080) fallback();
@@ -84,7 +126,7 @@ final class UhdStage extends FrameLayout implements SurfaceHolder.Callback2 {
                 Canvas frame = holder.lockHardwareCanvas();
                 try {
                     if (frame.getWidth()==3840 && frame.getHeight()==2160) {
-                        frame.drawColor(background);
+                        if (!hasOpaquePage()) frame.drawColor(background);
                         int save = frame.save();
                         try {
                             frame.scale(2f,2f);

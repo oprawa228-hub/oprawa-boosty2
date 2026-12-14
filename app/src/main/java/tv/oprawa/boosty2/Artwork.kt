@@ -2,7 +2,9 @@ package tv.oprawa.boosty2
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
 import android.graphics.ColorSpace
+import android.graphics.Shader
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -25,7 +27,12 @@ import kotlin.math.sqrt
 
 /** Main-thread catalog cache. Network and bitmap work stay on two background workers. */
 internal class Artwork(private val redraw: () -> Unit) {
-    private class Picture(val bitmap: Bitmap, val small: Boolean)
+    class Picture(val bitmap: Bitmap, val small: Boolean) {
+        // Created only when displayed, bounded by the existing bitmap cache.
+        val shader by lazy(LazyThreadSafetyMode.NONE) {
+            BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        }
+    }
     private val cache = object : LruCache<String, Picture>(16 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Picture) = value.bitmap.allocationByteCount
     }
@@ -44,10 +51,12 @@ internal class Artwork(private val redraw: () -> Unit) {
     }
 
     @JvmOverloads
-    fun get(url: String, avatar: Boolean = false): Bitmap? {
+    fun get(url: String, avatar: Boolean = false): Bitmap? = picture(url, avatar)?.bitmap
+
+    fun picture(url: String, avatar: Boolean): Picture? {
         if (closed || url.isEmpty() || url.length > ArtworkPolicy.MAX_URL) return null
         val hit = cache.get(url)
-        if (paused || hit != null && (avatar || !hit.small)) return hit?.bitmap
+        if (paused || hit != null && (avatar || !hit.small)) return hit
         val job = jobs[url]
         if (job != null) {
             if (!avatar) job.small = false
@@ -60,7 +69,7 @@ internal class Artwork(private val redraw: () -> Unit) {
             }
         }
         // A smaller avatar can remain visible during a one-time cover upgrade.
-        return hit?.bitmap
+        return hit
     }
 
     private fun invalidateSoon() {
