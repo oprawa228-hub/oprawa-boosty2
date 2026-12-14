@@ -13,8 +13,8 @@ android {
         applicationId 'tv.oprawa.boosty2'
         minSdk 26
         targetSdk 36
-        versionCode 8
-        versionName '2.0.0-preview.7'
+        versionCode 9
+        versionName '2.0.0-preview.8'
     }
     buildFeatures { buildConfig true }
     compileOptions {

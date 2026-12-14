@@ -66,7 +66,7 @@ public final class BrowserActivity extends Activity {
     private SharedPreferences prefs;
     private Library library;
     private Library.Entry playing;
-    private FrameLayout stage;
+    private UhdStage stage;
     private TvRail rail;
     private LibraryView saved;
     private SettingsView settings;
@@ -118,13 +118,17 @@ public final class BrowserActivity extends Activity {
         library=new Library(this);
         layout();
         localPlayer=new LocalPlayer(this,stage,hud,()->{
-            if(!disposed&&!isFinishing()&&page!=null&&page.section!=SITE)rail.setVisibility(View.VISIBLE);
+            if(!disposed&&!isFinishing()&&page!=null&&page.section!=SITE){
+                stage.catalog(nativePlayer==null&&video==null);
+                rail.setVisibility(View.VISIBLE);
+            }
             immersive();
         });
         downloads=new LocalDownloads(this,uri->{
             if(disposed||isFinishing()||video!=null||page==null||page.section!=SETTINGS)return;
             pauseMedia();pointer.stop();hideNotice.run();
             rail.setVisibility(View.GONE);
+            stage.catalog(false);
             localPlayer.open(uri);
         });
         stage.postOnAnimation(()->{
@@ -149,8 +153,8 @@ public final class BrowserActivity extends Activity {
         GradientDrawable d=new GradientDrawable();d.setCornerRadius(dp(11));d.setColor(color);return d;
     }
     private void layout(){
-        stage=new FrameLayout(this);
-        stage.setBackgroundColor(PANEL);
+        stage=new UhdStage(this,PANEL);
+
         feed=new NativeCatalog(this);feed.setTap(()->{if(!menu&&page!=null&&nativePlayer==null&&video==null)click();});
         stage.addView(feed,MATCH_PARENT,MATCH_PARENT);
         progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
@@ -180,7 +184,7 @@ public final class BrowserActivity extends Activity {
         FrameLayout.LayoutParams panel=new FrameLayout.LayoutParams(WRAP_CONTENT,WRAP_CONTENT,Gravity.TOP|Gravity.START);
         panel.setMargins(dp(24),dp(22),dp(24),0);stage.addView(metrics,panel);
         pointer=new RemotePointer(this);stage.addView(pointer,dp(26),dp(26));
-        setContentView(stage);
+        setContentView(stage.content());
     }
     private void hint(String text,int ms){
         notice.removeCallbacks(hideNotice);notice.setText(text);notice.setVisibility(View.VISIBLE);
@@ -261,7 +265,7 @@ public final class BrowserActivity extends Activity {
             }
             @Override public void onShowCustomView(View view,CustomViewCallback callback){
                 if(disposed||web==null||direct||video!=null||nativePlayer!=null||background||page==null||(page.section!=SITE&&playing==null)){callback.onCustomViewHidden();return;}
-                feed.suspendArt();video=view;customDone=callback;menu=false;mouse=false;
+                stage.catalog(false);feed.suspendArt();video=view;customDone=callback;menu=false;mouse=false;
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 hideNotice.run();rail.setVisibility(View.GONE);progress.setVisibility(View.GONE);
                 origin.setVisibility(View.GONE);web.setVisibility(View.INVISIBLE);
@@ -338,6 +342,7 @@ public final class BrowserActivity extends Activity {
     }
     /** The page can never draw or take focus in a native section, even during navigation. */
     private void webMode(boolean visible){
+        if(visible)stage.catalog(false);
         if(!visible||!menu)web.setTranslationX(0);
         web.setAlpha(visible?1f:0f);
         web.setFocusable(visible);
@@ -384,7 +389,7 @@ public final class BrowserActivity extends Activity {
                 if(next.section!=SITE)releaseWeb();
             }
         }
-        page=next;menu=false;mouse=false;playing=null;hideNotice.run();pointer.stop();
+        page=next;stage.catalog(page.section!=SITE && nativePlayer==null && video==null);menu=false;mouse=false;playing=null;hideNotice.run();pointer.stop();
         selected=page.section<=SETTINGS?page.section:HOME;
         rail.show(selected,selected,false);
         rail.setVisibility(page.section==SITE?View.GONE:View.VISIBLE);
@@ -721,6 +726,7 @@ public final class BrowserActivity extends Activity {
         rail.setVisibility(View.GONE);
         progress.setVisibility(View.GONE);hideNotice.run();pointer.stop();
         String title=item.title+(count>1?"   ·   Видео "+(part+1):"");
+        stage.catalog(false);
         nativePlayer=new NativePlayer(this,stage,prefs,choice,title,item.author,feed.portrait(),
             direct?FeedClient.USER_AGENT:web.getSettings().getUserAgentString(),
             new NativePlayer.Host(){
@@ -735,6 +741,7 @@ public final class BrowserActivity extends Activity {
                 }
                 @Override public void exit(boolean website){
                     nativePlayer=null;playing=null;
+                    if(!disposed && !isFinishing())stage.catalog(page!=null && page.section!=SITE);
                     if(disposed||isFinishing())return;
                     if(web!=null){web.setVisibility(View.VISIBLE);webMode(false);}
                     rail.setVisibility(View.VISIBLE);immersive();
@@ -857,6 +864,7 @@ public final class BrowserActivity extends Activity {
         stage.removeView(video);video=null;customDone=null;playing=null;
         if(requested&&done!=null)done.onCustomViewHidden();
         if(disposed)return;
+        stage.catalog(page.section!=SITE && nativePlayer==null);
         web.setVisibility(View.VISIBLE);webMode(page.section==SITE);pointer.attach(web);
         if(page.section==SITE){
             if(origin.length()>0)origin.setVisibility(View.VISIBLE);
