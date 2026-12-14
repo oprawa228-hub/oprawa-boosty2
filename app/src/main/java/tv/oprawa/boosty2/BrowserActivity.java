@@ -5,7 +5,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -14,7 +13,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
 import android.text.TextUtils;
-import android.util.Base64;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -31,11 +29,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
-import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -80,9 +75,9 @@ public final class BrowserActivity extends Activity {
     private int pickRequest;
     private boolean background;
     private final SlidingStats stats=new SlidingStats();
-    private LinearLayout loading;
-    private TextView notice, origin, metrics, status;
-    private String observer,catalog,theme,brand;
+    private NativeCatalog feed;
+    private TextView notice, origin, metrics;
+    private String observer,catalog;
     private WebView web;
     private RemotePointer pointer;
     private ProgressBar progress;
@@ -107,10 +102,6 @@ public final class BrowserActivity extends Activity {
             remember();
             stage.postDelayed(this,15000);
         }
-    };
-    private final Runnable slow=()->{
-        if(loading.getVisibility()==View.VISIBLE&&!unavailable)
-            status.setText("Загрузка занимает больше времени.   ←  Меню     ОК  Открыть сайт");
     };
 
     @Override protected void onCreate(Bundle state){
@@ -155,18 +146,11 @@ public final class BrowserActivity extends Activity {
     private void layout(){
         stage=new FrameLayout(this);
         stage.setBackgroundColor(PANEL);
-        loading=new LinearLayout(this);loading.setGravity(Gravity.CENTER);
-        loading.setOrientation(LinearLayout.VERTICAL);loading.setBackgroundColor(PANEL);
-        ImageView mark=new ImageView(this);mark.setImageResource(R.drawable.boosty_square);
-        mark.setBackground(chip(ORANGE));mark.setClipToOutline(true);
-        loading.addView(mark,dp(64),dp(64));
-        loading.addView(label("Boosty",27,LIGHT),MATCH_PARENT,dp(56));
-        status=label("Загружаем публикации…",16,0xffbec1c6);
-        loading.addView(status,MATCH_PARENT,dp(32));
-        stage.addView(loading,MATCH_PARENT,MATCH_PARENT);
+        feed=new NativeCatalog(this);feed.setTap(()->{if(!menu&&page!=null&&nativePlayer==null&&video==null)click();});
+        stage.addView(feed,MATCH_PARENT,MATCH_PARENT);
         progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         progress.setProgressTintList(android.content.res.ColorStateList.valueOf(ORANGE));
-        stage.addView(progress,MATCH_PARENT,dp(3));
+        progress.setVisibility(View.GONE);stage.addView(progress,MATCH_PARENT,dp(3));
         settings=new SettingsView(this);settings.setListener(this::setting);
         stage.addView(settings,MATCH_PARENT,MATCH_PARENT);
         saved=new LibraryView(this);saved.setListener(i->openSaved());
@@ -207,11 +191,7 @@ public final class BrowserActivity extends Activity {
         pointer.attach(web);
         observer=asset("playback.js");
         catalog=asset("catalog.js");
-        theme=JSONObject.quote(asset("catalog.css"));
-        Bitmap b=BitmapFactory.decodeResource(getResources(),R.drawable.boosty_square);
-        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
-        Bitmap.createScaledBitmap(b,256,256,true).compress(Bitmap.CompressFormat.PNG,100,bytes);
-        brand=JSONObject.quote("data:image/png;base64,"+Base64.encodeToString(bytes.toByteArray(),Base64.NO_WRAP));
+        webMode(false);
         WebSettings s=web.getSettings();
         s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);s.setAllowContentAccess(false);
@@ -239,7 +219,12 @@ public final class BrowserActivity extends Activity {
                 generation++;mounted=false;
                 String host=Uri.parse(url).getHost();
                 boolean local=url.startsWith(Destinations.SITE);
-                if(!local&&page.section!=SITE)asWebsite();
+                if(page.section!=SITE){
+                    if(page==loaded&&nativePlayer==null&&video==null){
+                        if(local)feed.begin(page.section,page.index);else offline();
+                    }
+                    return;
+                }
                 origin.setText(local?"":"Внешний сайт   ·   "+host);
                 origin.setVisibility(local||video!=null?View.GONE:View.VISIBLE);
             }
@@ -260,11 +245,11 @@ public final class BrowserActivity extends Activity {
         web.setWebChromeClient(new WebChromeClient(){
             @Override public void onProgressChanged(WebView w,int value){
                 progress.setProgress(value);
-                progress.setVisibility(value>=100||video!=null?View.GONE:View.VISIBLE);
+                progress.setVisibility(value>=100||video!=null||page==null||page.section!=SITE?View.GONE:View.VISIBLE);
             }
             @Override public void onShowCustomView(View view,CustomViewCallback callback){
-                if(video!=null||nativePlayer!=null||background){callback.onCustomViewHidden();return;}
-                video=view;customDone=callback;menu=false;mouse=false;
+                if(video!=null||nativePlayer!=null||background||page==null||(page.section!=SITE&&playing==null)){callback.onCustomViewHidden();return;}
+                feed.suspendArt();video=view;customDone=callback;menu=false;mouse=false;
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 hideNotice.run();rail.setVisibility(View.GONE);progress.setVisibility(View.GONE);
                 origin.setVisibility(View.GONE);web.setVisibility(View.INVISIBLE);
@@ -286,36 +271,68 @@ public final class BrowserActivity extends Activity {
         });
     }
     private void ready(String url){
-        if(disposed||unavailable||!url.equals(web.getUrl()))return;
+        if(disposed||unavailable||page==null||!url.equals(web.getUrl()))return;
         if(page.section==SITE&&siteStart<0)siteStart=web.copyBackForwardList().getCurrentIndex();
         if(!url.startsWith(Destinations.SITE))return;
         web.evaluateJavascript(observer,null);
+        if(loaded==null||loaded.section==SITE||mounted||page!=loaded)return;
         String path=Uri.parse(url).getPath();
         if(path!=null&&path.matches("/(?:app/)?(?:login|auth|oauth|signin|register)(?:/.*)?")){
-            if(page==loaded&&page.section!=SITE)asWebsite();
-            return;
+            feed.login();return;
         }
-        if(loaded==null||loaded.section==SITE||mounted)return;
         install(loaded);
     }
+
     private void install(Place p){
         int seq=generation;
         mounted=true;
-        web.evaluateJavascript(catalog+"\n;"+LOCAL+" && window.oprawaTv?.mount("+p.section+","+p.index+","+theme+","+brand+")",val->{
+        web.evaluateJavascript(catalog+"\n;"+LOCAL+" && window.oprawaTv?.mount("+p.section+")",val->{
             if(disposed||seq!=generation||loaded!=p)return;
             mounted="true".equals(val);
-            if(mounted){
-                loading.setVisibility(View.GONE);stage.removeCallbacks(slow);
-                if(page!=loaded)holdCatalog();
-                else if(menu)catalogKey("'away'");
-            }
-            else if(p==page)offline();
+            if(!mounted){if(page==p)offline();return;}
+            if(page!=p||background)holdCatalog();else scheduleRead(0);
+        });
+    }
+
+    private final Runnable readFeed=this::readFeed;
+    private final Runnable focusItem=()->{
+        Library.Entry item=feed.current();
+        if(inCatalog()&&!menu&&item!=null&&feed.isVideo())
+            web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('focus',"+JSONObject.quote(item.path)+")",null);
+    };
+    private boolean inCatalog(){
+        return !disposed&&mounted&&!background&&!unavailable&&page==loaded&&page!=null&&page.section!=SITE
+                &&nativePlayer==null&&video==null;
+    }
+    private void scheduleRead(long delay){
+        stage.removeCallbacks(readFeed);
+        if(inCatalog())stage.postDelayed(readFeed,delay);
+    }
+    private void readFeed(){
+        if(!inCatalog())return;
+        int seq=generation;
+        web.evaluateJavascript(LOCAL+" && window.oprawaTv?.snapshot("+feed.revision()+")",value->{
+            if(seq!=generation||!inCatalog())return;
+            if(feed.accept(value))page.index=feed.index();
+            scheduleRead(feed.pending()?320:2200);
         });
     }
     private void offline(){
-        if(page==null||page.section==SITE||page!=loaded){hint("Страница недоступна",3500);return;}
-        unavailable=true;loading.setVisibility(View.VISIBLE);
-        status.setText("Не удалось открыть страницу.   ОК  Повторить     ←  Меню");
+        if(page==null||page.section==SITE){hint("Страница недоступна",3500);return;}
+        if(page!=loaded)return;
+        unavailable=true;mounted=false;
+        stage.removeCallbacks(readFeed);
+        feed.error();
+    }
+    /** The page can never draw or take focus in a native section, even during navigation. */
+    private void webMode(boolean visible){
+        web.setAlpha(visible?1f:0f);
+        web.setFocusable(visible);
+        web.setFocusableInTouchMode(visible);
+        web.setImportantForAccessibility(visible?View.IMPORTANT_FOR_ACCESSIBILITY_AUTO:
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        if(!visible){web.clearFocus();origin.setVisibility(View.GONE);progress.setVisibility(View.GONE);}
+        else web.requestFocus();
     }
     private Place section(int id){
         return new Place(id,switch(id){
@@ -327,6 +344,7 @@ public final class BrowserActivity extends Activity {
     }
     private void visit(Place next,boolean push){
         pickRequest++;
+        stage.removeCallbacks(readFeed);stage.removeCallbacks(focusItem);
         if(next.url==null)holdCatalog();
         if(push&&page!=null){stack.push(page);if(stack.size()>14)stack.removeLast();}
         if(page!=null&&page.section==SITE&&next!=page)pauseMedia();
@@ -335,40 +353,42 @@ public final class BrowserActivity extends Activity {
         rail.show(selected,selected,false);
         rail.setVisibility(page.section==SITE?View.GONE:View.VISIBLE);
         settings.setVisibility(View.GONE);saved.setVisibility(View.GONE);origin.setVisibility(View.GONE);
+        webMode(page.section==SITE);
+        if(page.url==null||page.section==SITE){
+            feed.suspendArt();feed.setVisibility(View.GONE);
+        }
         if(page.section==SETTINGS){settings.show(startup(),historyEnabled(),page.index);return;}
         if(page.section==FAV||page.section==HISTORY){displayLibrary(page.index);return;}
-        if(page==loaded&&mounted&&!unavailable){catalogKey("'here'");return;}
+        if(page==loaded&&mounted&&!unavailable){
+            feed.setVisibility(View.VISIBLE);feed.away(false);catalogKey("'here'");return;
+        }
+        if(page.section!=SITE)feed.begin(page.section,page.index);
         if(loaded!=null&&mounted&&page.section!=SITE&&page.url.equals(loaded.url)&&loaded.section!=SITE){
             loaded=page;generation++;install(page);return;
         }
         loaded=page;generation++;mounted=false;unavailable=false;
         if(page.section==SITE){
-            loading.setVisibility(View.GONE);siteStart=-1;
+            siteStart=-1;
             hint("Стрелки  Курсор     ОК  Нажать     Удержать ОК  Меню     Назад  Вернуться",4500);
             stage.post(pointer::display);
-        }else{
-            status.setText(page.section==SUBS?"Загружаем подписки…":"Загружаем публикации…");
-            loading.setVisibility(View.VISIBLE);stage.removeCallbacks(slow);stage.postDelayed(slow,8000);
         }
         web.loadUrl(page.url);
     }
-    private void asWebsite(){
-        if(page.section!=SITE){
-            stack.push(page);page=loaded=section(SITE);menu=false;mounted=false;playing=null;
-            rail.setVisibility(View.GONE);loading.setVisibility(View.GONE);
-            saved.setVisibility(View.GONE);settings.setVisibility(View.GONE);
-            siteStart=web.copyBackForwardList().getCurrentIndex();
-            pointer.display();hint("Удерживайте ОК для меню. Назад вернёт к каталогу",3200);
-        }
-    }
     private void holdCatalog(){
+        stage.removeCallbacks(readFeed);stage.removeCallbacks(focusItem);feed.suspendArt();
         if(mounted&&!disposed)web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('sleep')",null);
     }
     private void website(){
         if(page.section==SITE){setMenu(false);return;}
         if(page==loaded&&mounted){
             web.evaluateJavascript(LOCAL+" && window.oprawaTv?.site()",null);
-            asWebsite();
+            stage.removeCallbacks(readFeed);stage.removeCallbacks(focusItem);
+            pickRequest++;generation++;
+            stack.push(page);page=loaded=section(SITE);menu=false;mounted=false;playing=null;
+            rail.setVisibility(View.GONE);feed.suspendArt();feed.setVisibility(View.GONE);
+            webMode(true);
+            siteStart=web.copyBackForwardList().getCurrentIndex();
+            pointer.display();hint("Удерживайте ОК для меню. Назад вернёт к каталогу",3200);
         }else visit(section(SITE),true);
     }
     private void displayLibrary(int index){
@@ -424,31 +444,41 @@ public final class BrowserActivity extends Activity {
     }
     private void catalogKey(String key){
         if(!mounted||page!=loaded||disposed)return;
-        final int seq=generation;
-        final Place here=page;
-        web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd("+key+")",raw->{
-            if(seq!=generation||disposed||page!=here||raw==null||raw.length()>3500)return;
-            try{
-                JSONArray r=new JSONArray(raw);
-                int action=r.getInt(0);page.index=Math.max(0,r.getInt(1));
-                if(action==0||video!=null||nativePlayer!=null||menu||background)return;
-                if(action==1){setMenu(true);return;}
-                Library.Entry item=new Library.Entry(r.optString(3),r.optString(4),r.optString(5),0,0);
-                if(action==4){
-                    if(!item.path.isEmpty())visit(new Place(SITE,Destinations.fromInput("boosty.to"+item.path)),true);
-                    else website();
-                }else if(!item.path.isEmpty()){
-                    if(action==2)openEntry(item);
-                    if(action==3){
-                        Library.Entry old=historyEnabled()?library.get(item.path):null;
-                        playing=old!=null?old:item;
-                        pickVideo(playing,-1);
+        if("'away'".equals(key)||"'here'".equals(key)){
+            feed.away(menu);
+            if(!menu)feed.resumeArt();
+            web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd("+key+")",null);
+            scheduleRead(0);
+            return;
+        }
+        if(!inCatalog()||menu||playing!=null)return;
+        Library.Entry item=feed.current();
+        if("'star'".equals(key)){star(item);return;}
+        if(!"23".equals(key))return;
+        page.index=feed.index();
+        if(feed.canOpenSite()){website();return;}
+        if(feed.more()){
+            web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('more')",v->scheduleRead(50));return;
+        }
+        if(item==null)return;
+        if(page.section==SUBS){openEntry(item);return;}
+        if(!feed.isVideo()){openSitePost(item);return;}
+        Library.Entry old=historyEnabled()?library.get(item.path):null;
+        playing=old!=null?old:item;
+        pickVideo(playing,-1);
+    }
+    private void webPlayback(Library.Entry item,int request){
+        web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('open',"+JSONObject.quote(item.path)+")",ready->{
+            if(!inCatalog()||menu||request!=pickRequest||playing!=item)return;
+            if("true".equals(ready)){
+                pointer.centerClick();
+                // Recover a failed browser gesture without navigating away from the native screen.
+                stage.postDelayed(()->{
+                    if(inCatalog()&&playing==item&&request==pickRequest){
+                        cancelPick();hint("Плеер недоступен. Откройте запись через «Сайт Boosty»",3000);
                     }
-                    if(action==5)star(item);
-                }
-            }catch(JSONException ignored){
-                if("23".equals(key))hint("Откройте «Сайт Boosty» в меню",3000);
-            }
+                },5500);
+            }else {cancelPick();openSitePost(item);}
         });
     }
     private void pickVideo(Library.Entry item,int part){
@@ -483,7 +513,7 @@ public final class BrowserActivity extends Activity {
             }
             if(choice.sources.isEmpty()){
                 if(part>0){cancelPick();openSitePost(item);return;}
-                pointer.centerClick();
+                webPlayback(item,request);
                 return;
             }
             final boolean track=part<=0;
@@ -494,12 +524,21 @@ public final class BrowserActivity extends Activity {
             web.setVisibility(View.INVISIBLE);rail.setVisibility(View.GONE);
             progress.setVisibility(View.GONE);hideNotice.run();pointer.stop();
             String title=item.title+(count>1?"   ·   Видео "+(part+1):"");
-            nativePlayer=new NativePlayer(this,stage,prefs,choice,title,web.getSettings().getUserAgentString(),
+            nativePlayer=new NativePlayer(this,stage,prefs,choice,title,item.author,feed.portrait(),web.getSettings().getUserAgentString(),
                 new NativePlayer.Host(){
+                    @Override public boolean favorite(){return library.favorite(item.path);}
+                    @Override public boolean toggleFavorite(){return library.toggle(item);}
+                    @Override public void author(){
+                        int end=item.path.indexOf('/',1);
+                        String path=end>0?item.path.substring(0,end):item.path;
+                        exit(false);
+                        if(!disposed&&!isFinishing()&&!background)
+                            openEntry(new Library.Entry(path,item.author,item.author,0,0));
+                    }
                     @Override public void exit(boolean website){
                         nativePlayer=null;playing=null;
                         if(disposed||isFinishing())return;
-                        web.setVisibility(View.VISIBLE);web.requestFocus();
+                        web.setVisibility(View.VISIBLE);webMode(false);
                         rail.setVisibility(View.VISIBLE);immersive();
                         if(!background)web.onResume();
                         if(website)openSitePost(item);
@@ -620,13 +659,14 @@ public final class BrowserActivity extends Activity {
         stage.removeView(video);video=null;customDone=null;playing=null;
         if(requested&&done!=null)done.onCustomViewHidden();
         if(disposed)return;
-        web.setVisibility(View.VISIBLE);web.requestFocus();pointer.attach(web);
+        web.setVisibility(View.VISIBLE);webMode(page.section==SITE);pointer.attach(web);
         if(page.section==SITE){
             if(origin.length()>0)origin.setVisibility(View.VISIBLE);
             pointer.display();
         }else{
             rail.setVisibility(View.VISIBLE);
             web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('restore')",null);
+            if(!background)catalogKey("'here'");
         }
     }
     private void switchMouse(){
@@ -698,7 +738,7 @@ public final class BrowserActivity extends Activity {
         else if(page.section==SITE){hideNotice.run();pointer.click();}
         else if(unavailable){Place retry=page;loaded=null;visit(retry,false);}
         else if(mounted)catalogKey("23");
-        else if(status.getText().toString().contains("Открыть сайт"))website();
+        else if(feed.canOpenSite())website();
     }
     private void move(int key,KeyEvent e){
         boolean initial=e.getRepeatCount()==0;
@@ -720,7 +760,13 @@ public final class BrowserActivity extends Activity {
             if(!saved.move(key))setMenu(true);page.index=saved.index();
         }else if(!mounted){
             if(key==KEYCODE_DPAD_LEFT)setMenu(true);
-        }else if(e.getRepeatCount()%2==0)catalogKey(Integer.toString(key));
+        }else if(e.getRepeatCount()%2==0){
+            if(playing!=null)cancelPick();
+            if(!feed.move(key))setMenu(true);
+            page.index=feed.index();
+            stage.removeCallbacks(focusItem);
+            if(!menu)stage.postDelayed(focusItem,65);
+        }
     }
     @Override public boolean dispatchKeyEvent(KeyEvent e){
         if(nativePlayer!=null){
@@ -802,7 +848,7 @@ public final class BrowserActivity extends Activity {
     @Override protected void onDestroy(){
         if(nativePlayer!=null){nativePlayer.close();nativePlayer=null;}
         if(localPlayer!=null&&localPlayer.visible())localPlayer.close();
-        stage.removeCallbacks(slow);stage.removeCallbacks(bookmark);
+        stage.removeCallbacks(readFeed);stage.removeCallbacks(focusItem);stage.removeCallbacks(bookmark);feed.close();
         leaveVideo(true);
         if(web!=null&&!disposed){disposed=true;stage.removeView(web);web.destroy();}
         super.onDestroy();

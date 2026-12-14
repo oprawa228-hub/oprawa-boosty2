@@ -46,6 +46,9 @@ final class NativePlayer implements Player.Listener {
         void exit(boolean website);
         void save(int seconds, int length);
         void immersive();
+        boolean favorite();
+        boolean toggleFavorite();
+        void author();
     }
     private final Activity activity;
     private final Host host;
@@ -56,11 +59,14 @@ final class NativePlayer implements Player.Listener {
     private final SurfaceView picture;
     private final ExoPlayer player;
     private final Handler ui=new Handler(Looper.getMainLooper());
-    private int quality,source,seekCount,direction,waits,previousDrops,previousRendered;
-    private long pending=-1,previousCheck,positionBeforeError,hideAfter,lastSave,healthySince;
+    private int quality,source,direction,waits,previousDrops,previousRendered;
+    private long heldSince,previousCheck,positionBeforeError,lastSave,healthySince;
+    private final PlayerControls controls=new PlayerControls();
+    private boolean night,starred,lastShown;
+    private int lastState=-1,lastHeight=-1,lastQuality=-1;
     private boolean closed,pausedByApp,metrics,firstFrame,held,pressed,retried,reduced,loaded,failed;
     private Dialog dialog;
-    private final Runnable tick=this::tick, commit=this::commitSeek;
+    private final Runnable tick=this::tick, repeat=this::repeatStep;
     private final Runnable longClick=()->{
         if(pressed){held=true;toggleStats();}
     };
@@ -77,7 +83,7 @@ final class NativePlayer implements Player.Listener {
             }).build();
 
     NativePlayer(Activity a, FrameLayout container, SharedPreferences prefs, PlaybackPolicy options,
-                 String title, String ua, Host callback) {
+                 String title, String author, android.graphics.Bitmap avatar, String ua, Host callback) {
         this.activity=a;this.prefs=prefs;this.options=options;host=callback;parent=container;
         Log.setLogLevel(Log.LOG_LEVEL_OFF);
         layer=new FrameLayout(a);
@@ -85,7 +91,13 @@ final class NativePlayer implements Player.Listener {
         picture=new SurfaceView(a);
         layer.addView(picture,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
         hud=new NativeHud(a);
-        hud.title(title);
+        hud.title(title,author,avatar);
+        starred=host.favorite();
+        layer.getViewTreeObserver().addOnWindowFocusChangeListener(focused->{
+            if(!focused){
+                stopRepeat();pressed=false;ui.removeCallbacks(longClick);
+            }
+        });
         layer.addView(hud,-1,-1);
         layer.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
             if(r-l!=or-ol||b-t!=ob-ot)fit();
@@ -114,7 +126,7 @@ final class NativePlayer implements Player.Listener {
 
     private void load(int next,long time,boolean play){
         if(closed)return;
-        cancelSeek();
+        discardSeek();userSeek=false;
         source=next;failed=false;firstFrame=false;loaded=false;
         previousCheck=healthySince=0;
         positionBeforeError=Math.max(0,time);
@@ -149,7 +161,7 @@ final class NativePlayer implements Player.Listener {
     @Override public void onVideoSizeChanged(VideoSize size){fit();}
     @Override public void onRenderedFirstFrame(){
         if(closed)return;
-        firstFrame=true;reveal();
+        if(!firstFrame){firstFrame=true;reveal();}
     }
     @Override public void onIsPlayingChanged(boolean active){
         if(closed)return;
@@ -157,56 +169,82 @@ final class NativePlayer implements Player.Listener {
         previousCheck=0;
         layer.setKeepScreenOn(active||player.getPlaybackState()==Player.STATE_BUFFERING);
         if(!active)save();
-        reveal();
+        if(active&&controls.visible())reveal();else render();
     }
     @Override public void onPlaybackStateChanged(int state){
         if(closed)return;
         if(state==Player.STATE_READY)loaded=true;
         if(state==Player.STATE_BUFFERING&&loaded&&player.getPlayWhenReady()&&!userSeek)waits++;
         if(state==Player.STATE_READY)userSeek=false;
-        if(state==Player.STATE_ENDED){player.pause();save();}
+        if(state==Player.STATE_ENDED){player.pause();save();reveal();}
         layer.setKeepScreenOn(player.isPlaying()||state==Player.STATE_BUFFERING);
         render();
     }
 
     @Override public void onPlayerError(PlaybackException error){
         if(closed)return;
-        long pos=pending>=0?pending:Math.max(0,player.getCurrentPosition());
+        long pos=Math.max(0,player.getCurrentPosition());
         if(pos>0)positionBeforeError=pos;
         int other=options.choose(quality,source);
         if(retried||pausedByApp){failure();return;}
         retried=true;
-        boolean play=player.getPlayWhenReady();
+        boolean play=controls.seeking()?controls.resumePlayback():player.getPlayWhenReady();
         ui.post(()->{if(!closed)load(other==0?source:other,positionBeforeError,play);});
     }
     private void failure(){
-        failed=true;
+        discardSeek();failed=true;
         layer.setKeepScreenOn(false);
         if(dialog!=null){dialog.dismiss();dialog=null;}
         if(pausedByApp||closed)return;
-        menu("Видео не запустилось",java.util.Arrays.asList("Повторить","Открыть на сайте Boosty","К каталогу"),0,i->{
+        menu("Видео не запустилось",java.util.Arrays.asList("Повторить","Открыть на сайте Boosty","К каталогу"),-1,i->{
             if(i==0){retried=false;load(options.choose(quality,0),positionBeforeError,true);}
             else leave(i==1);
         });
     }
     private void reveal(){
-        hideAfter=SystemClock.elapsedRealtime()+3500;
+        controls.show(SystemClock.elapsedRealtime());
         render();
     }
+
+    private String focusedLabel(){
+        return switch(controls.focus()){
+            case PLAY -> player.getPlayWhenReady()?"Пауза":"Смотреть";
+            case QUALITY -> "Качество видео";
+            case SPEED -> "Скорость воспроизведения";
+            case SETTINGS -> "Параметры просмотра";
+            case INFO -> metrics?"Скрыть статистику":"Статистика видео";
+            case AUTHOR -> "Открыть автора";
+            case NIGHT -> night?"Выключить ночной режим":"Ночной режим";
+            case FAVORITE -> starred?"Убрать из избранного":"В избранное";
+        };
+    }
+
     private void render(){
         if(closed)return;
+        boolean free=dialog==null&&!pausedByApp&&!failed;
+        boolean seeking=controls.seeking();
         boolean buffering=!failed&&(!firstFrame||player.getPlaybackState()==Player.STATE_BUFFERING);
-        boolean shown=failed||!player.isPlaying()||SystemClock.elapsedRealtime()<hideAfter||pending>=0;
-        hud.controls(shown);
-        VideoSize v=player.getVideoSize();
-        String badge=(quality==0?"Авто":"Выбрано "+quality+"p");
-        if(v.height>0)badge=(quality==0?"Авто   ·   ":"")+v.height+"p";
+        controls.expire(SystemClock.elapsedRealtime(),player.isPlaying(),!free||pressed);
+        boolean shown=free&&(controls.visible()||seeking);
+        hud.controls(shown,night);
+        hud.buffering(free&&buffering&&!seeking);
+        if(shown){
+            hud.update(player.getCurrentPosition(),player.getDuration(),player.getBufferedPosition(),
+                    player.getPlayWhenReady(),quality==AUTO?"Авто":quality+"p",player.getPlaybackParameters().speed,
+                    controls,starred,metrics);
+        }
+        // Keep the clean frame free of timeline layout, formatting and paint work.
+        int height=player.getVideoSize().height;
+        int state=failed?0:seeking?1:buffering?2:player.isPlaying()?3:4;
+        if(!shown&&!metrics&&!lastShown&&lastState==state&&lastHeight==height&&lastQuality==quality)return;
+        lastState=state;lastHeight=height;lastQuality=quality;lastShown=shown||metrics;
+        String badge=quality==AUTO?"Авто":"Выбрано "+quality+"p";
+        if(height>0)badge=(quality==AUTO?"Авто   ·   ":"")+height+"p";
         if(player.getPlaybackParameters().speed!=1f)badge+="   "+player.getPlaybackParameters().speed+"×";
-        hud.update(player.getCurrentPosition(),player.getDuration(),player.getBufferedPosition(),
-                   player.getPlayWhenReady(),buffering,badge,pending);
-        String state=failed?"Ошибка":pending>=0?"Перемотка":buffering?"Загрузка":player.isPlaying()?"Просмотр":"Пауза";
-        String info="Media3 · "+state+" · "+badge;
-        if(metrics)info+="\n"+diagnostics();
+        String info="Media3 · "+(failed?"Ошибка":seeking?"Перемотка":buffering?"Загрузка":player.isPlaying()?"Просмотр":"Пауза")+" · "+badge;
+        if(shown)info+=seeking?"\nШкала   "+controls.target()/1000+" с":"\nФокус   "+focusedLabel();
+        if(metrics&&free&&!seeking)info+="\n"+diagnostics();
+        else hud.stats("");
         if(!info.contentEquals(hud.getContentDescription()==null?"":hud.getContentDescription()))hud.setContentDescription(info);
     }
     private String diagnostics(){
@@ -236,15 +274,15 @@ final class NativePlayer implements Player.Listener {
             checkDrops(now);
         }
         render();
-        ui.postDelayed(tick,pending>=0||now<hideAfter?350:1000);
+        ui.postDelayed(tick,controls.visible()&&dialog==null&&player.isPlaying()?350:1000);
     }
     private void checkDrops(long now){
         if(quality!=AUTO||reduced||player.getVideoSize().height<=480||!firstFrame)return;
+        if(previousCheck!=0&&now-previousCheck<6500)return;
         DecoderCounters d=player.getVideoDecoderCounters();
         if(d==null)return;
         d.ensureUpdated();
         int shown=d.renderedOutputBufferCount,missed=d.droppedBufferCount;
-        if(previousCheck!=0&&now-previousCheck<6500)return;
         if(previousCheck!=0&&shouldReduce(now-previousCheck,shown-previousRendered,missed-previousDrops)){
             reduced=true;
             if(source<0)applyLimit();
@@ -264,39 +302,89 @@ final class NativePlayer implements Player.Listener {
         if(!metrics)hud.stats("");
         render();
     }
-    private void cancelSeek(){
-        ui.removeCallbacks(commit);
-        pending=-1;seekCount=direction=0;
-    }
-    private void move(int dir){
-        if(player.getDuration()<=0||!player.isCurrentMediaItemSeekable()){reveal();return;}
-        if(direction!=dir){direction=dir;seekCount=0;}
-        pending=target(pending>=0?pending:player.getCurrentPosition(),player.getDuration(),dir,seekCount++);
-        ui.removeCallbacks(commit);ui.postDelayed(commit,570);
-        reveal();
-    }
     private boolean userSeek;
-    private void commitSeek(){
-        if(pending<0||closed)return;
-        long to=pending;cancelSeek();
-        userSeek=true;player.seekTo(to);
-        if(player.getPlaybackState()==Player.STATE_READY)userSeek=false;
-        previousCheck=0;reveal();
+    private void stopRepeat(){
+        ui.removeCallbacks(repeat);
+        direction=0;
     }
-    private void toggle(){
+    private void discardSeek(){
+        stopRepeat();
+        controls.finish(false,false,SystemClock.elapsedRealtime());
+    }
+    private boolean beginSeek(){
+        if(controls.seeking())return true;
+        if(!player.isCurrentMediaItemSeekable()||
+                !controls.begin(player.getCurrentPosition(),player.getDuration(),player.getPlayWhenReady())){
+            reveal();return false;
+        }
+        player.pause();
+        return true;
+    }
+    private void startArrow(int dir){
+        stopRepeat();
+        if(controls.visible()){
+            controls.move(dir,SystemClock.elapsedRealtime());
+        }else if(beginSeek()){
+            direction=dir;
+            heldSince=SystemClock.uptimeMillis();
+            controls.step(dir,0);
+            ui.postDelayed(repeat,420);
+        }
+        render();
+    }
+    private void repeatStep(){
+        if(closed||pausedByApp||dialog!=null||!controls.seeking()||direction==0||!activity.hasWindowFocus()){
+            stopRepeat();return;
+        }
+        controls.step(direction,SystemClock.uptimeMillis()-heldSince);
+        render();
+        ui.postDelayed(repeat,175);
+    }
+    private void seek(long to){
+        userSeek=true;previousCheck=0;
+        player.seekTo(to);
+        if(player.getPlaybackState()==Player.STATE_READY)userSeek=false;
+    }
+    private void finishSeek(boolean apply,boolean toBar){
+        if(!controls.seeking())return;
+        stopRepeat();
+        boolean resume=controls.resumePlayback();
+        long to=controls.finish(apply,toBar,SystemClock.elapsedRealtime());
+        if(to>=0)seek(to);
+        if(resume&&!pausedByApp)player.play();
+        render();
+    }
+    private void play(boolean active){
         if(failed){failure();return;}
-        if(pending>=0){commitSeek();return;}
-        if(player.getPlaybackState()==Player.STATE_ENDED){player.seekTo(0);player.play();}
-        else if(player.getPlayWhenReady())player.pause();
-        else player.play();
-        reveal();
+        controls.show(SystemClock.elapsedRealtime());
+        if(active){
+            if(player.getPlaybackState()==Player.STATE_ENDED)seek(0);
+            player.play();
+        }else player.pause();
+        render();
+    }
+    private void click(){
+        if(failed){failure();return;}
+        if(controls.seeking()){finishSeek(true,false);return;}
+        if(!controls.visible()){reveal();return;}
+        controls.show(SystemClock.elapsedRealtime());
+        switch(controls.focus()){
+            case PLAY -> play(!player.getPlayWhenReady());
+            case INFO -> toggleStats();
+            case FAVORITE -> {starred=host.toggleFavorite();render();}
+            case AUTHOR -> {close();host.author();}
+            case NIGHT -> {night=!night;render();}
+            case QUALITY -> qualities();
+            case SPEED -> speed();
+            case SETTINGS -> settings();
+        }
     }
     private void menu(String title,List<String> items,int current,IntConsumer select){
         if(dialog!=null||closed||activity.isFinishing())return;
         Dialog d=PlayerMenu.create(activity,title,items,current,index->{
             if(!closed)select.accept(index);
         });
-        dialog=d;
+        dialog=d;render();
         d.setOnDismissListener(x->{
             if(dialog==d)dialog=null;
             if(!closed){host.immersive();reveal();}
@@ -328,17 +416,17 @@ final class NativePlayer implements Player.Listener {
     private void settings(){
         List<String> items=java.util.Arrays.asList("Качество видео","Скорость воспроизведения",
             "Смотреть с начала",metrics?"Скрыть статистику":"Статистика видео","Открыть на сайте Boosty");
-        menu("Параметры просмотра",items,0,i->{
+        menu("Параметры просмотра",items,-1,i->{
             if(i==0)ui.post(this::qualities);
             if(i==1)ui.post(this::speed);
-            if(i==2){player.seekTo(0);player.play();reveal();}
+            if(i==2){seek(0);play(true);}
             if(i==3)toggleStats();
             if(i==4)leave(true);
         });
     }
     private void speed(){
-        float[] rates={0.75f,1f,1.25f,1.5f,1.75f,2f};
-        int selected=1;
+        float[] rates={0.5f,0.75f,1f,1.25f,1.5f,1.75f,2f};
+        int selected=2;
         List<String> choices=new ArrayList<>();
         for(int k=0;k<rates.length;k++){
             if(player.getPlaybackParameters().speed==rates[k])selected=k;
@@ -352,44 +440,70 @@ final class NativePlayer implements Player.Listener {
         switch(k){
             case KEYCODE_ESCAPE:if(initial)back();return true;
             case KEYCODE_DPAD_CENTER:case KEYCODE_ENTER:case KEYCODE_NUMPAD_ENTER:
-                if(initial){held=false;pressed=true;ui.postDelayed(longClick,540);}
-                else if(!down){
+                if(initial){
+                    stopRepeat();
+                    held=false;pressed=true;
+                    if(!controls.seeking())ui.postDelayed(longClick,540);
+                }else if(!down){
                     ui.removeCallbacks(longClick);
                     boolean click=pressed&&!held&&!e.isCanceled();
                     pressed=false;
-                    if(click)toggle();
+                    if(click)click();
                 }
                 return true;
-            case KEYCODE_DPAD_LEFT:case KEYCODE_MEDIA_REWIND:
-            case KEYCODE_DPAD_RIGHT:case KEYCODE_MEDIA_FAST_FORWARD:
-                if(down&&e.getRepeatCount()%3==0)
-                    move((k==KEYCODE_DPAD_LEFT||k==KEYCODE_MEDIA_REWIND)?-1:1);
+            case KEYCODE_DPAD_LEFT:case KEYCODE_DPAD_RIGHT:
+                int dir=k==KEYCODE_DPAD_LEFT?-1:1;
+                if(initial)startArrow(dir);
+                else if(!down&&dir==direction)stopRepeat();
                 return true;
-            case KEYCODE_DPAD_UP:if(initial){cancelSeek();qualities();}return true;
-            case KEYCODE_DPAD_DOWN:case KEYCODE_MENU:if(initial){cancelSeek();settings();}return true;
-            case KEYCODE_MEDIA_PLAY_PAUSE:if(initial)toggle();return true;
-            case KEYCODE_MEDIA_PAUSE:if(initial)player.pause();return true;
-            case KEYCODE_MEDIA_PLAY:if(initial)player.play();return true;
+            case KEYCODE_DPAD_UP:
+                if(initial){stopRepeat();beginSeek();render();}
+                return true;
+            case KEYCODE_DPAD_DOWN:
+                if(initial){
+                    if(controls.seeking())finishSeek(false,true);
+                    else if(controls.visible()){controls.hide();render();}
+                    else reveal();
+                }
+                return true;
+            case KEYCODE_MENU:
+                if(initial){finishSeek(false,false);settings();}
+                return true;
+            case KEYCODE_MEDIA_FAST_FORWARD:case KEYCODE_MEDIA_REWIND:
+                if(initial&&player.isCurrentMediaItemSeekable()&&player.getDuration()>1000){
+                    finishSeek(false,false);
+                    seek(target(player.getCurrentPosition(),player.getDuration(),k==KEYCODE_MEDIA_REWIND?-1:1,0));
+                    reveal();
+                }
+                return true;
+            case KEYCODE_MEDIA_PLAY_PAUSE:case KEYCODE_MEDIA_PLAY:case KEYCODE_MEDIA_PAUSE:
+                if(initial){
+                    boolean playing=controls.seeking()?controls.resumePlayback():player.getPlayWhenReady();
+                    discardSeek();
+                    play(k==KEYCODE_MEDIA_PLAY||k==KEYCODE_MEDIA_PLAY_PAUSE&&!playing);
+                }
+                return true;
             case KEYCODE_MEDIA_STOP:if(initial)leave(false);return true;
             default:return false;
         }
     }
     void back(){
-        if(pending>=0){cancelSeek();reveal();}
+        if(controls.seeking())finishSeek(false,false);
         else if(metrics)toggleStats();
+        else if(controls.visible()){controls.hide();render();}
         else leave(false);
     }
     void pause(){
         if(closed)return;
         pausedByApp=true;pressed=false;
-        cancelSeek();ui.removeCallbacks(longClick);ui.removeCallbacks(tick);
+        discardSeek();ui.removeCallbacks(longClick);ui.removeCallbacks(tick);
         save();player.pause();
     }
     void resume(){
         if(closed||!pausedByApp)return;
         pausedByApp=false;
         if(failed&&dialog==null)failure();
-        tick();
+        reveal();tick();
     }
     private void leave(boolean website){
         if(closed)return;
@@ -398,7 +512,7 @@ final class NativePlayer implements Player.Listener {
     }
     void close(){
         if(closed)return;
-        save();closed=true;
+        discardSeek();save();closed=true;
         ui.removeCallbacksAndMessages(null);
         if(dialog!=null)dialog.dismiss();
         player.removeListener(this);

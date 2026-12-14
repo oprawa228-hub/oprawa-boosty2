@@ -9,121 +9,153 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Shader;
 import android.graphics.Typeface;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.SystemClock;
+import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.widget.FrameLayout;
 import android.widget.ProgressBar;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import static tv.oprawa.boosty2.PlayerControls.Action;
+import static tv.oprawa.boosty2.PlayerControls.Action.*;
 
-/** Passive TV overlay. The player supplies absolute positions in milliseconds and owns all input. */
+/** OprawaTube layout in 960 x 540 units. The SurfaceView remains a separate video layer. */
 @SuppressLint("ViewConstructor")
 final class NativeHud extends FrameLayout {
-    private static final int LIGHT = 0xfffafbfc, SOFT = 0xffdadee3, ORANGE = 0xffff702e;
-    private static final int INK = 0xff17191d;
-    private static final float LEFT = 40, RIGHT = 920, TRACK = 424;
-    private static final String[] KEYS = {"ОК", "← →", "↑", "↓", "Удержать ОК", "Назад"};
-    private final String[] hints = {"Пауза", "10 с", "Качество", "Параметры", "Статистика", "Выход"};
-    private final float[] keys = new float[KEYS.length], groups = new float[KEYS.length];
-    private final Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
-    private final TextPaint type = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), shade = new Paint();
-    private final Path logoMask = new Path(), play = new Path();
-    private final Drawable logo;
+    private static final int LIGHT=0xfff7f8f9, SOFT=0xffdadee3, ORANGE=0xffff682e;
+    private static final int INK=0xff101214, BUTTON=0xff25272b, GROUP=0xe5131416;
+    private static final int LEFT=38, RIGHT=922;
+    private final Typeface medium=Typeface.create("sans-serif-medium",Typeface.NORMAL);
+    private final TextPaint type=new TextPaint(Paint.ANTI_ALIAS_FLAG|Paint.SUBPIXEL_TEXT_FLAG);
+    private final TextPaint headline=new TextPaint(Paint.ANTI_ALIAS_FLAG|Paint.SUBPIXEL_TEXT_FLAG);
+    private final Paint fill=new Paint(Paint.ANTI_ALIAS_FLAG), shade=new Paint(), pen=new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path moon=new Path(), heart=new Path(), play=new Path(), portrait=new Path();
     private final ProgressBar loading;
-    private final Runnable reveal = this::revealLoading, conceal = this::hideLoading;
-    private boolean visible = true, playing, buffering, seekable, seeking;
-    private long shownAt;
-    private float currentX, bufferedX, pendingX, statsWidth, hintWidth;
-    private String name = "", caption = "", quality = "", position = "0:00", duration = "";
-    private String pending = "", offset = "", details = "";
-    private String[] rows = new String[0];
+    private final Runnable reveal=this::revealLoading, conceal=this::hideLoading;
+    private final SimpleDateFormat time=new SimpleDateFormat("HH:mm",Locale.ROOT);
+    private boolean visible, playing, buffering, seekable, seeking, favorite, night, metrics;
+    private long shownAt, minute=-1;
+    private float currentX, bufferedX, pendingX, statsWidth, edge;
+    private Action focus=PLAY;
+    private android.graphics.Bitmap portraitImage;
+    private final Path portraitMask=new Path();
+    private final android.graphics.Rect crop=new android.graphics.Rect();
+    private final android.graphics.RectF bounds=new android.graphics.RectF();
+    private final Paint imagePaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+    private StaticLayout title;
+    private String author="", initial="", wallTime="", quality="", speed="", position="", duration="", pending="", details="";
+    private String[] rows=new String[0];
 
     NativeHud(Context context) {
         super(context);
         setWillNotDraw(false);
         setFocusable(false);
-        setClickable(false);
         type.setTypeface(medium);
-        logo = context.getDrawable(R.drawable.boosty_square);
-        if (logo != null) logo.setBounds(40, 27, 73, 60);
-        logoMask.addRoundRect(40, 27, 73, 60, 8, 8, Path.Direction.CW);
-        play.moveTo(-6, -10);
-        play.lineTo(10, 0);
-        play.lineTo(-6, 10);
-        play.close();
-        shade.setShader(new LinearGradient(0, 0, 0, 540, new int[]{
-                0xb8000000, 0x00000000, 0x00000000, 0x91030509, 0xdf05070b, 0xf207090c
-        }, new float[]{0, .24f, .43f, .64f, .8f, 1}, Shader.TileMode.CLAMP));
-        loading = new ProgressBar(context);
+        headline.setTypeface(Typeface.DEFAULT_BOLD);
+        headline.setTextSize(27);
+        headline.setColor(LIGHT);
+        pen.setStyle(Paint.Style.STROKE);
+        pen.setStrokeWidth(1.95f);
+        pen.setStrokeCap(Paint.Cap.ROUND);
+        pen.setStrokeJoin(Paint.Join.ROUND);
+        moon.moveTo(-2,-9.5f);
+        moon.cubicTo(-13,-7,-11,10,0,9.5f);
+        moon.cubicTo(4,9.5f,8,7,9.5f,2);
+        moon.cubicTo(2,5,-5,-2,-2,-9.5f);
+        moon.close();
+        heart.moveTo(0,9);
+        heart.cubicTo(-4,5,-10,1,-10,-3.5f);
+        heart.cubicTo(-10,-9,-3,-11,0,-6);
+        heart.cubicTo(3,-11,10,-9,10,-3.5f);
+        heart.cubicTo(10,1,4,5,0,9);
+        heart.close();
+        portrait.moveTo(-8.5f,9);
+        portrait.cubicTo(-8.5f,0,8.5f,0,8.5f,9);
+        portrait.close();
+        play.moveTo(-6,-10);play.lineTo(10,0);play.lineTo(-6,10);play.close();
+        shade.setShader(new LinearGradient(0,0,0,540,new int[]{
+            0x98000000,0x00000000,0x00000000,0x88000000,0xb8000000,0xfa000000
+        },new float[]{0,.26f,.46f,.68f,.82f,1}, Shader.TileMode.CLAMP));
+        loading=new ProgressBar(context);
         loading.setIndeterminate(true);
         loading.setIndeterminateTintList(ColorStateList.valueOf(ORANGE));
-        GradientDrawable disk = new GradientDrawable();
+        GradientDrawable disk=new GradientDrawable();
         disk.setShape(GradientDrawable.OVAL);
         disk.setColor(0xe5111317);
         loading.setBackground(disk);
         loading.setContentDescription("Загрузка");
         loading.setVisibility(GONE);
-        addView(loading, new LayoutParams(1, 1, Gravity.CENTER));
-        refreshKeys();
+        addView(loading,new LayoutParams(1,1,Gravity.CENTER));
     }
-
+    void title(String text,String by,android.graphics.Bitmap avatar){
+        portraitImage=avatar;
+        String name=oneLine(text);
+        if(name.isEmpty())name="Boosty";
+        title=StaticLayout.Builder.obtain(name,0,name.length(),headline,RIGHT-LEFT)
+                .setIncludePad(false).setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).build();
+        if(avatar!=null){
+            float cy=347+title.getLineBaseline(0)-title.getLineBaseline(title.getLineCount()-1);
+            int w=avatar.getWidth(),h=avatar.getHeight(),d=Math.min(w,h);
+            crop.set((w-d)/2,(h-d)/2,(w+d)/2,(h+d)/2);
+            bounds.set(38,cy-15,68,cy+15);
+            portraitMask.rewind();
+            portraitMask.addCircle(53,cy,15,Path.Direction.CW);
+        }
+        author=clipped(oneLine(by),16,RIGHT-78);
+        if(author.isEmpty())author="Boosty";
+        initial=author.substring(0,author.offsetByCodePoints(0,1)).toUpperCase(Locale.ROOT);
+    }
+    void controls(boolean show,boolean dim){
+        if(show==visible&&dim==night)return;
+        visible=show;
+        night=dim;
+        invalidate();
+    }
+    void buffering(boolean busy){
+        if(buffering==busy)return;
+        buffering=busy;
+        removeCallbacks(reveal);
+        removeCallbacks(conceal);
+        if(busy){
+            if(loading.getVisibility()!=VISIBLE)postDelayed(reveal,350);
+        }else if(loading.getVisibility()==VISIBLE){
+            postDelayed(conceal,Math.max(0,400-(SystemClock.uptimeMillis()-shownAt)));
+        }
+    }
+    void update(long pos,long length,long buffered,boolean play,String quality,float rate,
+                PlayerControls controls,boolean star,boolean stats){
+        this.quality=quality;
+        this.speed=rate==1f?"":Float.toString(rate).replace('.',',')+"×";
+        playing=play;focus=controls.focus();favorite=star;metrics=stats;
+        seekable=length>0;
+        seeking=controls.seeking()&&seekable;
+        edge=length>=3600000?105:87;
+        pos=Math.max(0,pos);
+        position=clock(pos);
+        duration=seekable?clock(length):"";
+        currentX=x(pos,length);
+        bufferedX=x(Math.max(pos,buffered),length);
+        if(seeking){
+            pendingX=x(controls.target(),length);
+            pending=clock(controls.target());
+        }
+        long now=System.currentTimeMillis();
+        if(now/60000!=minute){
+            minute=now/60000;
+            wallTime=time.format(new Date(now));
+        }
+        invalidate();
+    }
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         float s = Math.min(w / 960f, h / 540f);
         int side = Math.max(1, Math.round(58 * s)), pad = Math.round(13 * s);
         loading.setPadding(pad, pad, pad, pad);
         loading.setLayoutParams(new LayoutParams(side, side, Gravity.CENTER));
-    }
-
-    void title(String text) {
-        name = oneLine(text);
-        fitTitle();
-        if (visible) invalidate();
-    }
-
-    void controls(boolean show) {
-        if (show == visible) return;
-        visible = show;
-        invalidate();
-    }
-
-    void update(long positionMs, long durationMs, long bufferedMs, boolean playing,
-                boolean buffering, String quality, long pendingSeekMs) {
-        boolean canSeek = durationMs > 0;
-        boolean preview = canSeek && pendingSeekMs >= 0;
-        boolean newHints = this.playing != playing || seekable != canSeek || seeking != preview;
-        this.playing = playing;
-        seekable = canSeek;
-        seeking = preview;
-        if (newHints) refreshKeys();
-        if (this.buffering != buffering) {
-            this.buffering = buffering;
-            removeCallbacks(reveal);
-            removeCallbacks(conceal);
-            if (buffering) {
-                if (loading.getVisibility() != VISIBLE) postDelayed(reveal, 350);
-            } else if (loading.getVisibility() == VISIBLE) {
-                postDelayed(conceal, Math.max(0, 400 - (SystemClock.uptimeMillis() - shownAt)));
-            }
-        }
-        long pos = Math.max(0, canSeek ? Math.min(positionMs, durationMs) : positionMs);
-        long seek = preview ? Math.min(pendingSeekMs, durationMs) : pos;
-        currentX = x(pos, durationMs);
-        bufferedX = x(Math.max(bufferedMs, pos), durationMs);
-        pendingX = x(seek, durationMs);
-        String oldPosition = position, oldDuration = duration;
-        position = clock(pos);
-        duration = canSeek ? "  /  " + clock(durationMs) : "";
-        if (!position.equals(oldPosition) || !duration.equals(oldDuration)) fitTitle();
-        if (preview) {
-            pending = clock(seek);
-            offset = (seek < pos ? "−" : "+") + clock(Math.abs(seek - pos));
-        }
-        this.quality = clipped(oneLine(quality), 14, 215);
-        if (visible) invalidate();
     }
 
     void stats(String text) {
@@ -157,11 +189,6 @@ final class NativeHud extends FrameLayout {
         super.onDetachedFromWindow();
     }
 
-    private static float x(long time, long duration) {
-        if (duration <= 0) return LEFT;
-        return LEFT + (RIGHT - LEFT) * Math.min(1f, (float) time / duration);
-    }
-
     private static String clock(long ms) {
         long seconds = ms / 1000, hours = seconds / 3600, m = seconds / 60 % 60, s = seconds % 60;
         return (hours > 0 ? hours + ":" + (m < 10 ? "0" : "") : "") +
@@ -177,26 +204,6 @@ final class NativeHud extends FrameLayout {
         return TextUtils.ellipsize(value, type, Math.max(1, width), TextUtils.TruncateAt.END).toString();
     }
 
-    private void fitTitle() {
-        type.setTextSize(18);
-        float times = type.measureText(position) + type.measureText(duration);
-        caption = clipped(name.isEmpty() ? "Boosty" : name, 25, RIGHT - 100 - times - 32);
-    }
-
-    private void refreshKeys() {
-        hints[0] = playing ? "Пауза" : "Смотреть";
-        hints[5] = seeking ? "Отмена" : "Выход";
-        hintWidth = 0;
-        for (int i = 0; i < KEYS.length; i++) {
-            if (i == 1 && !seekable) { groups[i] = 0; continue; }
-            type.setTextSize(13);
-            keys[i] = Math.max(26, type.measureText(KEYS[i]) + 15);
-            type.setTextSize(14);
-            groups[i] = keys[i] + 8 + type.measureText(hints[i]);
-            hintWidth += groups[i];
-        }
-    }
-
     private void box(Canvas c, float l, float t, float r, float b, float radius, int color) {
         fill.setColor(color);
         c.drawRoundRect(l, t, r, b, radius, radius, fill);
@@ -209,97 +216,128 @@ final class NativeHud extends FrameLayout {
         c.drawText(text, x, base, type);
     }
 
-    @Override protected void onDraw(Canvas c) {
-        if (!visible && rows.length == 0) return;
-        float scale = Math.min(getWidth() / 960f, getHeight() / 540f);
+
+    private float x(long time,long length){
+        return edge+(960-2*edge)*Math.min(1f,Math.max(0,time)/(float)Math.max(1,length));
+    }
+
+    @Override protected void onDraw(Canvas c){
+        if(night)c.drawColor(0x60000000);
+        if(!visible&&rows.length==0)return;
+        float scale=Math.min(getWidth()/960f,getHeight()/540f);
         c.save();
-        c.translate((getWidth() - 960 * scale) / 2, (getHeight() - 540 * scale) / 2);
-        c.scale(scale, scale);
-        if (visible) {
-            c.drawRect(0, 0, 960, 540, shade);
-            drawBrand(c);
-            drawTransport(c);
-            drawKeys(c);
+        c.translate((getWidth()-960*scale)/2,(getHeight()-540*scale)/2);
+        c.scale(scale,scale);
+        if(visible){
+            c.drawRect(0,0,960,540,shade);
+            if(!seeking){
+                label(c,wallTime,RIGHT,42,19,LIGHT,Paint.Align.RIGHT);
+                if(title!=null){
+                    int y=397-title.getLineBaseline(title.getLineCount()-1);
+                    float by=y+title.getLineBaseline(0)-50;
+                    if(portraitImage!=null){
+                        c.save();c.clipPath(portraitMask);
+                        c.drawBitmap(portraitImage,crop,bounds,imagePaint);
+                        c.restore();
+                    }else{
+                        fill.setColor(0xffdb4c15);
+                        c.drawCircle(53,by,15,fill);
+                        label(c,initial,53,by+5.5f,16,LIGHT,Paint.Align.CENTER);
+                    }
+                    label(c,author,77,by+5.5f,16,LIGHT,Paint.Align.LEFT);
+                    c.save();c.translate(LEFT,y);title.draw(c);c.restore();
+                }
+                box(c,38,453,239,507,27,GROUP);
+                button(c,NIGHT,65,22);
+                button(c,AUTHOR,114,22);
+                button(c,INFO,163,22);
+                button(c,FAVORITE,212,22);
+                button(c,PLAY,480,28);
+                box(c,738,453,922,507,27,GROUP);
+                button(c,QUALITY,781,38);
+                button(c,SPEED,846,22);
+                button(c,SETTINGS,895,22);
+            }
+            timeline(c);
         }
-        if (rows.length > 0) drawStats(c);
+        if(rows.length>0)drawStats(c);
         c.restore();
     }
 
-    private void drawBrand(Canvas c) {
-        if (logo != null) {
-            c.save();
-            c.clipPath(logoMask);
-            logo.draw(c);
-            c.restore();
+    private void timeline(Canvas c){
+        int y=seeking?481:422;
+        label(c,position,LEFT,y+5,14,LIGHT,Paint.Align.LEFT);
+        if(!seekable)return;
+        label(c,duration,RIGHT,y+5,14,LIGHT,Paint.Align.RIGHT);
+        float r=seeking?3:2;
+        float end=seeking?pendingX:currentX;
+        box(c,edge,y-r,960-edge,y+r,r,0x68ffffff);
+        box(c,edge,y-r,bufferedX,y+r,r,0x99ffffff);
+        box(c,edge,y-r,end,y+r,r,ORANGE);
+        if(seeking){
+            float bx=Math.max(LEFT+45,Math.min(RIGHT-45,pendingX));
+            box(c,bx-45,406,bx+45,442,11,LIGHT);
+            label(c,pending,bx,430,16,INK,Paint.Align.CENTER);
+            fill.setColor(LIGHT);c.drawCircle(currentX,y,4,fill);
         }
-        label(c, "Boosty", 84, 51, 21, LIGHT, Paint.Align.LEFT);
-        if (quality.isEmpty()) return;
-        type.setTextSize(14);
-        float left = RIGHT - type.measureText(quality) - 39;
-        box(c, left, 29, RIGHT, 58, 9, 0xdf16191e);
         fill.setColor(ORANGE);
-        c.drawCircle(left + 14, 43.5f, 3.5f, fill);
-        label(c, quality, RIGHT - 13, 49, 14, LIGHT, Paint.Align.RIGHT);
+        c.drawCircle(end,y,seeking?8:6,fill);
     }
 
-    private void drawTransport(Canvas c) {
-        float y = seeking ? 337 : 375;
+    private void button(Canvas c,Action action,int x,int half){
         c.save();
-        c.translate(62, y);
-        fill.setColor(ORANGE);
-        c.drawCircle(0, 0, 22, fill);
-        if (playing) {
-            box(c, -8, -9, -2, 9, 1.5f, LIGHT);
-            box(c, 2, -9, 8, 9, 1.5f, LIGHT);
-        } else {
-            fill.setColor(LIGHT);
-            c.drawPath(play, fill);
+        c.translate(x,480);
+        boolean selected=focus==action;
+        int color=selected?INK:LIGHT, r=action==PLAY?28:22;
+        box(c,-half,-r,half,r,r,selected?LIGHT:BUTTON);
+        fill.setColor(color);
+        pen.setColor(color);
+        switch(action){
+            case PLAY -> {
+                if(playing){
+                    box(c,-8,-10,-3,10,1.3f,color);
+                    box(c,3,-10,8,10,1.3f,color);
+                }else c.drawPath(play,fill);
+            }
+            case QUALITY -> label(c,quality,0,5,14,color,Paint.Align.CENTER);
+            case AUTHOR -> {
+                c.drawCircle(0,-4.5f,4,pen);
+                c.drawPath(portrait,pen);
+            }
+            case NIGHT -> {
+                if(night){fill.setColor(ORANGE);c.drawPath(moon,fill);}
+                else c.drawPath(moon,pen);
+            }
+            case FAVORITE -> {
+                if(favorite){fill.setColor(ORANGE);c.drawPath(heart,fill);}
+                else c.drawPath(heart,pen);
+            }
+            case INFO -> {
+                c.drawCircle(0,0,9.5f,pen);
+                c.drawLine(0,0,0,5,pen);
+                c.drawCircle(0,-4.5f,1.2f,fill);
+                if(metrics)box(c,-6,14,6,16,1,ORANGE);
+            }
+            case SPEED -> {
+                if(speed.isEmpty()){
+                    c.drawArc(-10,-8.5f,10,11.5f,144,252,false,pen);
+                    c.drawLine(0,1.5f,4.7f,-3.2f,pen);
+                    c.drawCircle(0,1.5f,1.9f,fill);
+                }else label(c,speed,0,4.5f,speed.length()>4?11:13,color,Paint.Align.CENTER);
+            }
+            case SETTINGS -> {
+                for(int i=-1;i<=1;i++){
+                    int y=i*7, cx=i==0?4:-4;
+                    c.drawLine(-10,y,cx-3,y,pen);
+                    c.drawLine(cx+3,y,10,y,pen);
+                    c.drawCircle(cx,y,2.4f,pen);
+                }
+            }
         }
         c.restore();
-        label(c, caption, 100, y + 8, 25, LIGHT, Paint.Align.LEFT);
-        label(c, duration, RIGHT, y + 6, 18, SOFT, Paint.Align.RIGHT);
-        label(c, position, RIGHT - type.measureText(duration), y + 6, 18, LIGHT, Paint.Align.RIGHT);
-        if (!seekable) return;
-        box(c, LEFT, TRACK-3, RIGHT, TRACK+3, 3, 0x50ffffff);
-        box(c, LEFT, TRACK-3, bufferedX, TRACK+3, 3, 0x88ffffff);
-        box(c, LEFT, TRACK-3, currentX, TRACK+3, 3, ORANGE);
-        if (seeking) {
-            box(c, Math.min(currentX,pendingX), TRACK-3, Math.max(currentX,pendingX), TRACK+3, 3, LIGHT);
-            type.setTextSize(21);
-            float mainWidth = type.measureText(pending);
-            type.setTextSize(15);
-            float width = mainWidth + type.measureText(offset) + 44;
-            float start = Math.max(LEFT, Math.min(RIGHT - width, pendingX - width / 2));
-            box(c, start, 371, start + width, 410, 11, LIGHT);
-            label(c, pending, start + 16, 398, 21, INK, Paint.Align.LEFT);
-            label(c, offset, start + width - 16, 397, 15, 0xffb03a00, Paint.Align.RIGHT);
-        }
-        fill.setColor(LIGHT);
-        c.drawCircle(pendingX, TRACK, seeking ? 8 : 6, fill);
-        fill.setColor(ORANGE);
-        c.drawCircle(pendingX, TRACK, seeking ? 5 : 3.5f, fill);
     }
-
-    private void drawKeys(Canvas c) {
-        int spaces = KEYS.length - (seekable ? 1 : 2);
-        float gap = Math.max(12, (RIGHT - LEFT - hintWidth) / spaces);
-        c.save();
-        c.translate(LEFT, 480);
-        float fit = Math.min(1f, (RIGHT - LEFT) / (hintWidth + gap * spaces));
-        c.scale(fit, fit);
-        float x = 0;
-        for (int i = 0; i < KEYS.length; i++) {
-            if (groups[i] == 0) continue;
-            box(c, x, -13, x+keys[i], 13, 7, 0xff33363c);
-            label(c, KEYS[i], x+keys[i]/2, 4.5f, 13, LIGHT, Paint.Align.CENTER);
-            label(c, hints[i], x+keys[i]+8, 5, 14, SOFT, Paint.Align.LEFT);
-            x += groups[i] + gap;
-        }
-        c.restore();
-    }
-
     private void drawStats(Canvas c) {
-        float top = visible ? 76 : 28;
+        float top = 28;
         box(c, LEFT, top, LEFT+statsWidth, top+45+rows.length*20, 13, 0xee111317);
         box(c, LEFT+15, top+13, LEFT+18, top+27, 1.5f, ORANGE);
         label(c, "Статистика", LEFT+26, top+25, 15, LIGHT, Paint.Align.LEFT);

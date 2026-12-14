@@ -101,14 +101,24 @@ public class PlaybackPolicyTest {
         assertEquals(AUTO,policy("high").choose(AUTO,720));
     }
 
-    @Test public void remoteSeekStepsAccelerateAtFourthAndTenthRepeatInEitherDirection() {
+    @Test public void remoteSeekAcceleratesAtCinemaHoldThresholdsInEitherDirection() {
+        long[] holds = {Long.MIN_VALUE,0,1299,1300,2399,2400,3999,4000,Long.MAX_VALUE};
+        long[] steps = {10_000,10_000,10_000,20_000,20_000,30_000,30_000,60_000,60_000};
         for (int direction : new int[]{-1,1}) {
-            for (int count : new int[]{0,1,3,4,9,10,100}) {
-                long step = count < 4 ? 10_000 : count < 10 ? 30_000 : 60_000;
-                assertEquals(120_000L + direction*step,target(120_000,240_000,direction,count));
+            for (int i=0; i<holds.length; i++) {
+                assertEquals("held ms " + holds[i],120_000L + direction*steps[i],
+                        target(120_000,240_000,direction,holds[i]));
             }
         }
-        assertEquals(10_000_060_000L,target(10_000_000_000L,10_000_100_000L,1,10));
+        assertEquals(120_000,target(120_000,240_000,0,4000));
+    }
+
+    @Test public void seekDoesNotOverflowWithExtremePositionsOrDirections() {
+        assertEquals(10_000_060_000L,target(10_000_000_000L,10_000_100_000L,1,4000));
+        assertEquals(Long.MAX_VALUE-1000,target(Long.MAX_VALUE-2000,Long.MAX_VALUE,1,4000));
+        assertEquals(99_000,target(Long.MAX_VALUE,100_000,Integer.MAX_VALUE,4000));
+        assertEquals(0,target(Long.MIN_VALUE,100_000,Integer.MIN_VALUE,4000));
+        assertEquals(60_000,target(120_000,240_000,Integer.MIN_VALUE,4000));
     }
 
     @Test public void seekClampsAtStartAndOneSecondBeforeEnd() {

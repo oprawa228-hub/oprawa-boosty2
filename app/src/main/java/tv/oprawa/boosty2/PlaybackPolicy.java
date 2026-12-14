@@ -53,10 +53,10 @@ final class PlaybackPolicy {
         return choice;
     }
 
-    static long target(long from,long duration,int direction,int count){
+    static long target(long from,long duration,int direction,long heldMs){
         if(duration<=1000)return 0;
-        int step=count<4?10:count<10?30:60;
-        long offset=(long)Integer.signum(direction)*step*1000;
+        long stepMs=heldMs<1300?10_000:heldMs<2400?20_000:heldMs<4000?30_000:60_000;
+        long offset=Integer.signum(direction)*stepMs;
         if(offset>0&&from>Long.MAX_VALUE-offset)return duration-1000;
         return Math.max(0,Math.min(duration-1000,Math.max(0,from)+offset));
     }

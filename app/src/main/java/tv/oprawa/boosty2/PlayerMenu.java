@@ -15,6 +15,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -27,8 +28,8 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
 /** The dialog owns focus and scrolling. Playback and cancellation belong to the caller. */
 final class PlayerMenu {
-    private static final int PAPER = 0xfff8f9fa, INK = 0xff0b0c0e, MUTED = 0xffb7bbc1;
-    private static final int ACCENT = 0xffff702e, SOFT = 0xffe0e2e6;
+    private static final int PAPER = 0xfff7f8f9, INK = 0xff101214;
+    private static final int BUTTON = 0xff25272b, SHEET = 0xfa121417;
     private final Activity activity;
     private final float density;
     private final Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
@@ -58,7 +59,8 @@ final class PlayerMenu {
         view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, size);
         view.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         view.setTypeface(medium);
-        view.setSingleLine();
+        view.setMaxLines(1);
+        view.setIncludeFontPadding(false);
         view.setEllipsize(TextUtils.TruncateAt.END);
         return view;
     }
@@ -74,30 +76,37 @@ final class PlayerMenu {
         int height = decor.getHeight() > 0 ? decor.getHeight() : display.heightPixels;
         int count = items.size(), start = current >= 0 && current < count ? current : 0;
         int limit = (int) (height * .85f);
-        int top = dp(62), bottom = dp(46), step = dp(46);
-        int fits = Math.max(1, (limit - top - bottom) / step);
+        int top = dp(55), bottom = dp(17), step = dp(46);
+        int fits = Math.min(7, Math.max(1, (limit - top - bottom) / step));
         int page = Math.min(count, fits);
-        int margin = dp(26);
-        int panelWidth = Math.max(1, Math.min(dp(368), width - margin * 2));
+        int margin = dp(36);
+        String kind = title == null ? "" : title.trim().toLowerCase(java.util.Locale.ROOT);
+        int size = kind.startsWith("скорость") ? 278 : kind.startsWith("качество") ? 336 : 338;
+        int panelWidth = Math.max(1, Math.min(dp(size), width - margin * 2));
         int panelHeight = Math.min(limit, top + bottom + step * page);
 
+        FrameLayout screen = new FrameLayout(activity);
+        screen.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0x08000000, 0x1d000000, 0x80000000}));
+        screen.setOnClickListener(v -> dialog.cancel());
+        screen.setFocusable(false);
         LinearLayout panel = new LinearLayout(activity);
         panel.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable backdrop = shape(0xfa16181c, 20);
-        backdrop.setStroke(Math.max(1,dp(1)), 0xff313439);
-        panel.setBackground(backdrop);
-        panel.setPadding(dp(13), 0, dp(13), 0);
-        LinearLayout head = new LinearLayout(activity);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(dp(10), 0, dp(10), 0);
+        panel.setBackground(shape(SHEET, 21));
+        panel.setPadding(dp(17), 0, dp(17), bottom);
+        panel.setClickable(true);
+        panel.setFocusable(false);
+        FrameLayout.LayoutParams placement = new FrameLayout.LayoutParams(panelWidth, panelHeight,
+                Gravity.END | Gravity.CENTER_VERTICAL);
+        placement.setMarginEnd(margin);
+        screen.addView(panel, placement);
         TextView heading = label(title, 21, PAPER);
-        heading.setAutoSizeTextTypeUniformWithConfiguration(16, 21, 1, TypedValue.COMPLEX_UNIT_DIP);
-        head.addView(heading, new LinearLayout.LayoutParams(0, MATCH_PARENT, 1));
-        TextView counter = label("", 13, MUTED);
-        counter.setPadding(dp(10), 0, 0, 0);
-        head.addView(counter, WRAP_CONTENT, MATCH_PARENT);
-        panel.addView(head, MATCH_PARENT, top);
+        heading.setPadding(dp(8),dp(5),dp(7),0);
+        heading.setAutoSizeTextTypeUniformWithConfiguration(15, 21, 1, TypedValue.COMPLEX_UNIT_DIP);
+        panel.addView(heading, MATCH_PARENT, top);
 
+        FrameLayout viewport = new FrameLayout(activity);
+        panel.addView(viewport, new LinearLayout.LayoutParams(MATCH_PARENT,0,1));
         ScrollView scroll = new ScrollView(activity);
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         scroll.setVerticalScrollBarEnabled(false);
@@ -107,74 +116,91 @@ final class PlayerMenu {
         LinearLayout list = new LinearLayout(activity);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list, MATCH_PARENT, WRAP_CONTENT);
-        panel.addView(scroll, new LinearLayout.LayoutParams(MATCH_PARENT,0,1));
-        TextView help = label("ОК   Выбрать       ·       Назад   Отмена", 13, MUTED);
-        help.setGravity(Gravity.CENTER);
-        panel.addView(help, MATCH_PARENT, bottom);
+        FrameLayout.LayoutParams listArea = new FrameLayout.LayoutParams(MATCH_PARENT,MATCH_PARENT);
+        if (count > page) listArea.setMarginEnd(dp(10));
+        viewport.addView(scroll, listArea);
+        if (count > page) {
+            int heightPx = step * page - dp(3);
+            int thumbPx = Math.max(dp(18), Math.round(heightPx * (float)page / count));
+            View track = new View(activity);
+            track.setBackground(shape(0x33ffffff,2));
+            viewport.addView(track, new FrameLayout.LayoutParams(dp(3),heightPx,Gravity.END | Gravity.TOP));
+            View thumb = new View(activity);
+            thumb.setBackground(shape(PAPER,2));
+            viewport.addView(thumb, new FrameLayout.LayoutParams(dp(3),thumbPx,Gravity.END | Gravity.TOP));
+            scroll.setOnScrollChangeListener((v,x,y,oldX,oldY) ->
+                    thumb.setTranslationY((heightPx - thumbPx) * (float)y / (step * (count - page))));
+        }
 
-        TextView[] rows = new TextView[count];
+        View[] rows = new View[count];
         for (int i=0; i<count; i++) {
             final int index = i;
             boolean marked = i == current;
-            TextView row = rows[i] = label(items.get(i), 17, marked ? PAPER : SOFT);
+            LinearLayout row = new LinearLayout(activity);
+            rows[i] = row;
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
             row.setFocusable(true);
             row.setFocusableInTouchMode(true);
-            row.setPadding(dp(16), 0, dp(16), 0);
-            row.setAutoSizeTextTypeUniformWithConfiguration(14, 17, 1, TypedValue.COMPLEX_UNIT_DIP);
-            GradientDrawable rest = shape(marked ? 0xff292c31 : Color.TRANSPARENT, 11);
+            row.setPadding(dp(13), 0, dp(13), 0);
+            TextView name = label(items.get(i), 16, PAPER);
+            name.setMaxLines(2);
+            name.setAutoSizeTextTypeUniformWithConfiguration(13, 16, 1, TypedValue.COMPLEX_UNIT_DIP);
+            row.addView(name, new LinearLayout.LayoutParams(0, MATCH_PARENT, 1));
+            GradientDrawable rest = shape(marked ? BUTTON : Color.TRANSPARENT, 11);
             GradientDrawable focus = shape(PAPER, 11);
             row.setBackground(rest);
+            TextView check = marked ? label("✓", 18, PAPER) : null;
             if (marked) {
-                GradientDrawable dot = shape(ACCENT, 5);
-                dot.setBounds(0,0,dp(9),dp(9));
-                row.setCompoundDrawablePadding(dp(10));
-                row.setCompoundDrawablesRelative(null,null,dot,null);
+                check.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+                check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                row.addView(check,dp(25),MATCH_PARENT);
                 row.setSelected(true);
             }
             row.setOnFocusChangeListener((v,focused) -> {
                 row.setBackground(focused ? focus : rest);
-                row.setTextColor(focused ? INK : marked ? PAPER : SOFT);
+                name.setTextColor(focused ? INK : PAPER);
+                if (check != null) check.setTextColor(focused ? INK : PAPER);
                 if (!focused) return;
-                counter.setText(String.format(java.util.Locale.ROOT,"%d / %d",index+1,count));
-                int y = scroll.getScrollY();
-                if (index * step < y) scroll.scrollTo(0,index*step);
-                else if ((index+1)*step > y + page*step) scroll.scrollTo(0,(index+1-page)*step);
+                scroll.scrollTo(0,Math.max(0,Math.min(count-page,index-page/2))*step);
             });
             row.setOnClickListener(v -> {
                 if (!dialog.isShowing()) return;
                 dialog.dismiss();
                 select.accept(index);
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH_PARENT,step-dp(4));
-            lp.topMargin = dp(2);
-            lp.bottomMargin = dp(4)-lp.topMargin;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH_PARENT,dp(43));
+            lp.bottomMargin = step-lp.height;
             list.addView(row,lp);
         }
 
-        dialog.setContentView(panel);
+        dialog.setContentView(screen);
         Window window = dialog.getWindow();
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         window.setWindowAnimations(0);
-        window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND |
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        window.setDimAmount(.38f);
-        window.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        WindowManager.LayoutParams params = window.getAttributes();
-        params.x = margin;
-        params.width = panelWidth;
-        params.height = panelHeight;
-        window.setAttributes(params);
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        window.setLayout(MATCH_PARENT,MATCH_PARENT);
         if (count > 0) {
             rows[start].requestFocus();
-            dialog.setOnShowListener(d -> {
-                rows[start].requestFocus();
-                scroll.scrollTo(0,Math.max(0,Math.min(count-page,start-page/2))*step);
+            dialog.setOnShowListener(d -> rows[start].requestFocus());
+            // The first focus request can run before ScrollView knows its content height.
+            scroll.addOnLayoutChangeListener((v,l,t,r,b,oldL,oldT,oldR,oldB) -> {
+                if (b-t == oldB-oldT) return;
+                int focused = list.indexOfChild(dialog.getCurrentFocus());
+                int index = focused >= 0 ? focused : start;
+                scroll.scrollTo(0,Math.max(0,Math.min(count-page,index-page/2))*step);
             });
         }
         dialog.setOnKeyListener((d,key,event) -> {
+            if (key == KeyEvent.KEYCODE_DPAD_LEFT) {
+                if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) dialog.cancel();
+                return true;
+            }
+            if (key == KeyEvent.KEYCODE_DPAD_RIGHT) return true;
             int delta = switch (key) {
-                case KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT -> -1;
-                case KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT -> 1;
+                case KeyEvent.KEYCODE_DPAD_UP -> -1;
+                case KeyEvent.KEYCODE_DPAD_DOWN -> 1;
                 default -> 0;
             };
             if (delta == 0) return false; // Native OK and Back preserve click/cancel semantics.
