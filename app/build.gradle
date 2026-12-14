@@ -1,0 +1,40 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'tv.oprawa.boosty2'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'tv.oprawa.boosty2'
+        minSdk 26
+        targetSdk 36
+        versionCode 2
+        versionName '2.0.0-preview.1'
+    }
+    buildFeatures { buildConfig true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    signingConfigs {
+        localTest {
+            def secret = rootProject.file('.local/pass')
+            if (secret.exists()) {
+                storeFile rootProject.file('.local/tv.jks')
+                storePassword secret.text.trim()
+                keyAlias 'boosty2'
+                keyPassword secret.text.trim()
+            }
+        }
+    }
+    buildTypes {
+        debug { applicationIdSuffix '.dev' }
+        release {
+            if (rootProject.file('.local/pass').exists()) signingConfig signingConfigs.localTest
+        }
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}
