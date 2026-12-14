@@ -189,4 +189,86 @@ class CatalogFocusTest {
         focus.select(-4)
         assertEquals(0, focus.index)
     }
+
+    @Test fun backToDeepRowSurvivesLoadingAndSeveralPartialRefreshes() {
+        val original = cards(95)
+        val focus = catalog(1, original.size, more = true, start = 82)
+        val anchor = focus.capture()
+        focus.reset(2, 0)
+        focus.submit(cards(4), false)
+        focus.reset(1, 0)
+        focus.restore(anchor, original, true)
+        assertEquals(82, focus.index)
+        assertEquals(27, focus.row)
+        for ((status, size) in listOf("loading" to 0, "ready" to 6, "more" to 6, "ready" to 36)) {
+            val order = focus.refreshOrder(cards(size), status)
+            assertEquals(original, order)
+            focus.submit(order, true)
+            assertEquals(82, focus.index)
+            assertEquals(27, focus.row)
+        }
+        val fresh = listOf("/new") + original
+        val order = focus.refreshOrder(fresh, "ready")
+        focus.submit(order, true)
+        assertEquals(83, focus.index)
+        assertEquals(original[82], order[focus.index])
+    }
+
+    @Test fun restoredFooterReturnsToSelectedColumn() {
+        val focus = catalog(3, 60, more = true, start = 58)
+        focus.move(down)
+        val anchor = focus.capture()
+        focus.reset(3, 0)
+        focus.restore(anchor, cards(60), true)
+        assertTrue(focus.more)
+        focus.submit(focus.refreshOrder(cards(9), "ready"), true)
+        assertTrue(focus.more)
+        focus.move(up)
+        assertEquals(58, focus.index)
+    }
+
+    @Test fun partialReorderRefreshesThePrefixWithoutDuplicateCards() {
+        val focus = catalog(1, 30, more = true, start = 19)
+        focus.restore(focus.capture(), cards(30), true)
+        val updates = listOf("/new", "/item-2", "/item-1", "/item-0", "/item-3")
+        val order = focus.refreshOrder(updates, "ready")
+        assertEquals(updates + cards(30).drop(4), order)
+        assertEquals(order.size, order.distinct().size)
+        focus.submit(order, true)
+        assertEquals("/item-19", order[focus.index])
+    }
+
+    @Test fun terminalOrUnrelatedResponsesDoNotExposeOldItems() {
+        for (status in listOf("login", "empty", "end", "ready")) {
+            val focus = catalog(3, 15, more = true, start = 12)
+            focus.restore(focus.capture(), cards(15), true)
+            val fresh = when (status) {
+                "end" -> cards(2)
+                "ready" -> listOf("/unrelated")
+                else -> emptyList()
+            }
+            assertEquals(fresh, focus.refreshOrder(fresh, status))
+            focus.submit(fresh, false)
+            assertEquals(fresh.lastIndex.coerceAtLeast(0), focus.index)
+        }
+    }
+
+    @Test fun restoringAnIncompleteFirstLoadKeepsTheRequestedIndex() {
+        val focus = catalog(8, 3, more = true, start = 17)
+        val anchor = focus.capture()
+        focus.reset(8, 0)
+        focus.restore(anchor, cards(3), true)
+        focus.submit(focus.refreshOrder(cards(20), "ready"), true)
+        assertEquals(17, focus.index)
+    }
+
+    @Test fun newPublicationCannotEjectTheFocusedLastCardOfAFullSnapshot() {
+        val focus = catalog(3, 120, more = true, start = 119)
+        focus.restore(focus.capture(), cards(120), true)
+        val order = focus.refreshOrder(listOf("/new") + cards(6), "ready", 120)
+        assertEquals(120, order.size)
+        assertEquals("/new", order.first())
+        focus.submit(order, true)
+        assertEquals("/item-119", order[focus.index])
+    }
 }

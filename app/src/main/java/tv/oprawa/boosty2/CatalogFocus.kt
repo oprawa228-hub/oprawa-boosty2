@@ -8,6 +8,11 @@ internal class CatalogFocus {
     private var requested: Int? = null
     private var returnPath: String? = null
     private var selected = 0
+    private var restoring = false
+
+    class Anchor internal constructor(
+        internal val index: Int, internal val requested: Int?, internal val returnPath: String?
+    )
 
     val index: Int get() = selected
     val hero: Boolean get() = paths.isNotEmpty() && (section == HOME || section == POST)
@@ -28,7 +33,46 @@ internal class CatalogFocus {
         hasMore = false
         selected = 0
         returnPath = null
+        restoring = false
         requested = index.coerceAtLeast(0)
+    }
+
+    fun capture() = Anchor(selected, requested, returnPath)
+
+    fun restore(anchor: Anchor, paths: List<String>, hasMore: Boolean) {
+        this.paths = paths.toList()
+        this.hasMore = hasMore
+        selected = anchor.index.coerceIn(0, if (hasMore) paths.size else paths.lastIndex.coerceAtLeast(0))
+        requested = anchor.requested
+        returnPath = if (more) anchor.returnPath else null
+        restoring = paths.isNotEmpty()
+    }
+
+    /**
+     * The new page initially contains only its first batch. Keep the unrefreshed
+     * tail after a matching card so Back does not jump from a deep row to page one.
+     * A terminal response or unrelated feed always supersedes the old snapshot.
+     */
+    fun refreshOrder(incoming: List<String>, status: String, limit: Int = 120): List<String> {
+        val loading = status == "loading" || status == "more"
+        if (loading && paths.isNotEmpty()) return paths
+        if (restoring && status == "ready" && incoming.isNotEmpty() && incoming.size < paths.size) {
+            val boundary = incoming.asReversed().firstNotNullOfOrNull { path ->
+                paths.indexOf(path).takeIf { it >= 0 }
+            } ?: -1
+            if (boundary >= 0 && boundary < paths.lastIndex) {
+                val seen = incoming.toHashSet()
+                val tail = paths.subList(boundary + 1, paths.size).filterNot { it in seen }
+                val budget = (limit - incoming.size).coerceAtLeast(0)
+                // A new publication can otherwise push the selected last card past the cap.
+                val target = if (more) returnPath else paths.getOrNull(selected)
+                val saved = target?.let(tail::indexOf) ?: -1
+                val offset = (saved + 1 - budget).coerceAtLeast(0)
+                return incoming + tail.drop(offset).take(budget)
+            }
+        }
+        if (!loading) restoring = false
+        return incoming
     }
 
     fun submit(paths: List<String>, hasMore: Boolean) {

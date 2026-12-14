@@ -1,6 +1,8 @@
 package tv.oprawa.boosty2;
 
 import org.junit.Test;
+import java.util.Arrays;
+import java.util.Collections;
 import static org.junit.Assert.*;
 import static tv.oprawa.boosty2.PlaybackPolicy.*;
 
@@ -92,13 +94,88 @@ public class PlaybackPolicyTest {
 
     @Test public void fixedTracksUseBestAvailableAtOrBelowCapOrLowestIfAllExceedIt() {
         PlaybackPolicy p = policy("full", "low", "high", "mobile");
-        assertEquals(720,p.choose(AUTO,AUTO));
+        assertEquals(1080,p.choose(AUTO,AUTO));
         assertEquals(360,p.choose(480,AUTO));
         assertEquals(360,p.choose(AUTO,720));
         assertEquals(144,p.choose(360,360));
         assertEquals(144,p.choose(120,AUTO));
         assertEquals(1080,p.choose(2160,AUTO));
         assertEquals(AUTO,policy("high").choose(AUTO,720));
+    }
+
+    @Test public void autoStartsAtFullHdAndShowsOnlyRealDistinctLevels() {
+        PlaybackPolicy p=policy("full","high","low","hls");
+        assertEquals(1080,p.limit(AUTO));
+        assertEquals(HLS,p.choose(AUTO,0));
+        assertEquals(Arrays.asList(0,1080,720,480,360),
+                p.levels(Arrays.asList(480,720,480,-1,0,2160)));
+        assertEquals(Collections.singletonList(AUTO),policy("dash").levels(Collections.emptyList()));
+        assertEquals("Авто",qualityLabel(AUTO));
+        assertEquals("1080p",qualityLabel(1080));
+        assertEquals("480p",qualityLabel(480));
+    }
+
+    @Test public void autoMovesOneAvailableStepAndRetriesCannotUndoTheLimit() {
+        PlaybackPolicy p=policy("full","high","medium","hls","dash");
+        assertEquals(HLS,p.reduce(AUTO,HLS,1080,Arrays.asList(1080,720,480)));
+        assertEquals(720,p.limit(AUTO));
+        assertEquals(DASH,p.retry(AUTO,HLS,1080));
+        assertEquals(720,p.limit(AUTO));
+        assertEquals(0,p.reduce(AUTO,DASH,1080,Arrays.asList(1080,720,480)));
+        assertEquals(DASH,p.reduce(AUTO,DASH,720,Arrays.asList(1080,720,480)));
+        assertEquals(480,p.limit(AUTO));
+        assertEquals(0,p.reduce(AUTO,DASH,480,Arrays.asList(480,360)));
+        assertEquals(480,p.limit(AUTO));
+        assertEquals(1080,p.choose(1080,0));
+        assertEquals(1080,p.limit(1080));
+    }
+
+    @Test public void fixedSourcesSkipMissingLevelsAndNeverInventAReplacement() {
+        PlaybackPolicy p=policy("full","high","medium");
+        assertEquals(720,p.reduce(AUTO,1080,1080,Collections.emptyList()));
+        assertEquals(480,p.reduce(AUTO,720,720,Collections.emptyList()));
+        assertEquals(480,p.retry(AUTO,480,480));
+        assertEquals(480,p.choose(AUTO,0));
+        assertEquals(480,policy("full","medium").reduce(AUTO,1080,1080,Collections.emptyList()));
+        assertEquals(0,policy("full").reduce(AUTO,1080,1080,Collections.emptyList()));
+        assertEquals(720,policy("dash","high").reduce(AUTO,DASH,1080,Arrays.asList(1080,480)));
+    }
+
+    @Test public void automaticRecoveryDoesNotRaiseResolutionAfterAnError() {
+        PlaybackPolicy p=policy("hls","full","high","medium");
+        assertEquals(720,p.retry(AUTO,HLS,720));
+        assertEquals(HLS,p.retry(AUTO,720,0));
+        assertEquals(720,p.limit(AUTO));
+        assertEquals(720,p.choose(AUTO,HLS));
+        PlaybackPolicy fixed=policy("full","high");
+        assertEquals(720,fixed.retry(AUTO,1080,1080));
+        assertEquals(720,fixed.retry(AUTO,720,720));
+        assertEquals(720,fixed.choose(AUTO,0));
+    }
+
+    @Test public void sustainedDropsAreRequiredAndHealthyWindowsResetTheStreak() {
+        DropWindow d=new DropWindow();
+        assertFalse(d.sample(0,0,0));
+        assertFalse(d.sample(6400,100,20));
+        assertFalse(d.sample(6500,100,20));
+        assertFalse(d.sample(13000,200,21));
+        assertFalse(d.sample(19500,300,41));
+        assertTrue(d.sample(26000,400,61));
+        assertFalse(d.sample(32500,500,81));
+        d.reset();
+        assertFalse(d.sample(39000,600,101));
+        assertFalse(d.sample(45500,700,121));
+        assertFalse(d.sample(52000,10,0));
+        assertFalse(d.sample(58500,110,20));
+        assertFalse(d.sample(95000,810,220));
+    }
+
+    @Test public void manualSelectionIsImmuneToAutomaticCuts() {
+        PlaybackPolicy p=policy("full","high","medium","hls");
+        assertEquals(0,p.reduce(1080,1080,1080,Arrays.asList(1080,720,480)));
+        assertEquals(1080,p.limit(1080));
+        assertEquals(1080,p.choose(1080,0));
+        assertEquals(480,p.choose(480,0));
     }
 
     @Test public void remoteSeekAcceleratesAtCinemaHoldThresholdsInEitherDirection() {

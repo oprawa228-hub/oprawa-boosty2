@@ -58,6 +58,7 @@ public final class BrowserActivity extends Activity {
         final int section;
         final String url;
         int index;
+        NativeCatalog.Snapshot snapshot;
         Place(int section,String url){this.section=section;this.url=url;}
     }
     private final ArrayDeque<Place> stack=new ArrayDeque<>();
@@ -76,6 +77,10 @@ public final class BrowserActivity extends Activity {
     private boolean background;
     private final SlidingStats stats=new SlidingStats();
     private NativeCatalog feed;
+    private final FeedClient reader=new FeedClient();
+    private final NativeListing listing=new NativeListing();
+    private boolean direct,requesting,fallbackPending;
+    private String queuedPath;
     private TextView notice, origin, metrics;
     private String observer,catalog;
     private WebView web;
@@ -123,7 +128,6 @@ public final class BrowserActivity extends Activity {
         });
         stage.postOnAnimation(()->{
             if(isFinishing()||isDestroyed())return;
-            configure();
             visit(section(startup()),false);
         });
     }
@@ -214,7 +218,7 @@ public final class BrowserActivity extends Activity {
                 hint("Доступны только веб-страницы HTTPS",3000);return true;
             }
             @Override public void onPageStarted(WebView w,String url,Bitmap icon){
-                if(disposed)return;
+                if(disposed||w!=web||page==null)return;
                 pickRequest++;
                 generation++;mounted=false;
                 String host=Uri.parse(url).getHost();
@@ -228,12 +232,13 @@ public final class BrowserActivity extends Activity {
                 origin.setText(local?"":"Внешний сайт   ·   "+host);
                 origin.setVisibility(local||video!=null?View.GONE:View.VISIBLE);
             }
-            @Override public void onPageCommitVisible(WebView w,String url){ready(url);}
-            @Override public void onPageFinished(WebView w,String url){ready(url);persistCookies();}
+            @Override public void onPageCommitVisible(WebView w,String url){if(w==web)ready(url);}
+            @Override public void onPageFinished(WebView w,String url){if(w==web){ready(url);persistCookies();}}
             @Override public void onReceivedError(WebView w,WebResourceRequest r,WebResourceError error){
-                if(r.isForMainFrame()&&error.getErrorCode()!=ERROR_UNKNOWN)offline();
+                if(w==web&&r.isForMainFrame()&&error.getErrorCode()!=ERROR_UNKNOWN)offline();
             }
             @Override public boolean onRenderProcessGone(WebView w,RenderProcessGoneDetail detail){
+                if(w!=web||disposed)return true;
                 if(nativePlayer!=null){nativePlayer.close();nativePlayer=null;}
                 disposed=true;generation++;leaveVideo(false);stage.removeView(w);w.destroy();
                 new AlertDialog.Builder(BrowserActivity.this).setTitle("Окно Boosty было закрыто")
@@ -244,11 +249,12 @@ public final class BrowserActivity extends Activity {
         });
         web.setWebChromeClient(new WebChromeClient(){
             @Override public void onProgressChanged(WebView w,int value){
+                if(disposed||w!=web)return;
                 progress.setProgress(value);
                 progress.setVisibility(value>=100||video!=null||page==null||page.section!=SITE?View.GONE:View.VISIBLE);
             }
             @Override public void onShowCustomView(View view,CustomViewCallback callback){
-                if(video!=null||nativePlayer!=null||background||page==null||(page.section!=SITE&&playing==null)){callback.onCustomViewHidden();return;}
+                if(disposed||web==null||direct||video!=null||nativePlayer!=null||background||page==null||(page.section!=SITE&&playing==null)){callback.onCustomViewHidden();return;}
                 feed.suspendArt();video=view;customDone=callback;menu=false;mouse=false;
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 hideNotice.run();rail.setVisibility(View.GONE);progress.setVisibility(View.GONE);
@@ -271,7 +277,7 @@ public final class BrowserActivity extends Activity {
         });
     }
     private void ready(String url){
-        if(disposed||unavailable||page==null||!url.equals(web.getUrl()))return;
+        if(disposed||web==null||direct||unavailable||page==null||!url.equals(web.getUrl()))return;
         if(page.section==SITE&&siteStart<0)siteStart=web.copyBackForwardList().getCurrentIndex();
         if(!url.startsWith(Destinations.SITE))return;
         web.evaluateJavascript(observer,null);
@@ -297,7 +303,7 @@ public final class BrowserActivity extends Activity {
     private final Runnable readFeed=this::readFeed;
     private final Runnable focusItem=()->{
         Library.Entry item=feed.current();
-        if(inCatalog()&&!menu&&item!=null&&feed.isVideo())
+        if(!direct&&web!=null&&inCatalog()&&!menu&&item!=null&&feed.isVideo())
             web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('focus',"+JSONObject.quote(item.path)+")",null);
     };
     private boolean inCatalog(){
@@ -306,10 +312,10 @@ public final class BrowserActivity extends Activity {
     }
     private void scheduleRead(long delay){
         stage.removeCallbacks(readFeed);
-        if(inCatalog())stage.postDelayed(readFeed,delay);
+        if(!direct&&web!=null&&inCatalog())stage.postDelayed(readFeed,delay);
     }
     private void readFeed(){
-        if(!inCatalog())return;
+        if(direct||web==null||!inCatalog())return;
         int seq=generation;
         web.evaluateJavascript(LOCAL+" && window.oprawaTv?.snapshot("+feed.revision()+")",value->{
             if(seq!=generation||!inCatalog())return;
@@ -342,45 +348,130 @@ public final class BrowserActivity extends Activity {
             default->null;
         });
     }
+    private void forgetScreens(){
+        for(Place place:stack)place.snapshot=null;
+        if(page!=null)page.snapshot=null;
+    }
+    private void releaseWeb(){
+        if(web==null)return;
+        WebView old=web;
+        web=null;mounted=false;generation++;
+        pointer.attach(null);
+        old.stopLoading();old.setWebChromeClient(null);old.setWebViewClient(new WebViewClient());
+        stage.removeView(old);old.destroy();
+    }
     private void visit(Place next,boolean push){
-        pickRequest++;
+        pickRequest++;generation++;
+        reader.cancel();requesting=false;fallbackPending=false;queuedPath=null;
         stage.removeCallbacks(readFeed);stage.removeCallbacks(focusItem);
-        if(next.url==null)holdCatalog();
+        if(page!=null&&page!=next&&page==loaded&&mounted&&page.section!=SITE&&page.url!=null){
+            page.index=feed.index();
+            page.snapshot=feed.capture();
+        }
+        if(next.url==null){holdCatalog();listing.reset(next.section);}
         if(push&&page!=null){stack.push(page);if(stack.size()>14)stack.removeLast();}
-        if(page!=null&&page.section==SITE&&next!=page)pauseMedia();
+        if(next.section==SITE||page!=null&&page.section==SITE){
+            forgetScreens();next.snapshot=null;
+            if(page!=null&&page.section==SITE){
+                pauseMedia();persistCookies();
+                if(next.section!=SITE)releaseWeb();
+            }
+        }
         page=next;menu=false;mouse=false;playing=null;hideNotice.run();pointer.stop();
         selected=page.section<=SETTINGS?page.section:HOME;
         rail.show(selected,selected,false);
         rail.setVisibility(page.section==SITE?View.GONE:View.VISIBLE);
         settings.setVisibility(View.GONE);saved.setVisibility(View.GONE);origin.setVisibility(View.GONE);
-        webMode(page.section==SITE);
+        progress.setVisibility(View.GONE);
+        if(web!=null)webMode(false);
         if(page.url==null||page.section==SITE){
             feed.suspendArt();feed.setVisibility(View.GONE);
         }
         if(page.section==SETTINGS){settings.show(startup(),historyEnabled(),page.index);return;}
         if(page.section==FAV||page.section==HISTORY){displayLibrary(page.index);return;}
-        if(page==loaded&&mounted&&!unavailable){
+        if(page==loaded&&web!=null&&mounted&&!unavailable&&page.section!=SITE&&!direct){
             feed.setVisibility(View.VISIBLE);feed.away(false);catalogKey("'here'");return;
         }
-        if(page.section!=SITE)feed.begin(page.section,page.index);
-        if(loaded!=null&&mounted&&page.section!=SITE&&page.url.equals(loaded.url)&&loaded.section!=SITE){
-            loaded=page;generation++;install(page);return;
-        }
-        loaded=page;generation++;mounted=false;unavailable=false;
+
+        loaded=page;mounted=false;direct=false;unavailable=false;
+        listing.reset(page.section);
         if(page.section==SITE){
             siteStart=-1;
+            if(web==null)configure();
+            webMode(true);
             hint("Стрелки  Курсор     ОК  Нажать     Удержать ОК  Меню     Назад  Вернуться",4500);
-            stage.post(pointer::display);
+            stage.post(()->{if(!disposed&&page==next&&web!=null)pointer.display();});
+            web.loadUrl(page.url);
+            return;
         }
-        web.loadUrl(page.url);
+
+        releaseWeb();
+        beginCatalog(page);
+        direct=true;mounted=page.snapshot!=null;
+        fetchPage(null,0);
+    }
+    private void beginCatalog(Place target){
+        feed.begin(target.section,target.index);
+        if(target.snapshot!=null)feed.restore(target.snapshot);
+        if(menu)feed.away(true);
+    }
+    private static String pathFor(Place target){
+        if(target.section!=AUTHOR&&target.section!=POST)return "";
+        String path=Uri.parse(target.url).getPath();
+        return new Library.Entry(path,"","",0,0).path;
+    }
+    private void fetchPage(String cursor,int skips){
+        if(disposed||requesting||!direct||page!=loaded)return;
+        final Place here=page;
+        final int seq=generation;
+        requesting=true;
+        if(cursor!=null&&!listing.getItems().isEmpty())feed.present(listing.getItems(),"more");
+        else if(cursor!=null&&mounted)feed.present(java.util.Collections.emptyList(),"loading");
+        reader.read(here.section,pathFor(here),cursor,result->{
+            if(disposed||seq!=generation||page!=here||!direct)return;
+            requesting=false;
+            if(result==null){
+                queuedPath=null;
+                if(cursor!=null&&mounted){
+                    feed.present(listing.getItems(),listing.getState());
+                    hint("Не удалось загрузить продолжение. Повторите попытку",2800);
+                }else fallbackCatalog(here);
+                return;
+            }
+            int before=listing.getItems().size();
+            listing.append(result,android.os.SystemClock.elapsedRealtime());
+            String next=listing.getNext();
+            if(here.section==VIDEO&&next!=null&&listing.getItems().size()==before&&skips<3){
+                fetchPage(next,skips+1);return;
+            }
+            mounted=true;
+            feed.present(listing.getItems(),listing.getState());
+            page.index=feed.index();
+            if(menu)feed.away(true);
+            String pending=queuedPath;queuedPath=null;
+            if(pending!=null&&!menu&&inCatalog()&&feed.current()!=null&&pending.equals(feed.current().path))
+                catalogKey("23");
+        });
+    }
+    private void fallbackCatalog(Place here){
+        if(disposed||page!=here||page!=loaded)return;
+        direct=false;mounted=false;requesting=false;queuedPath=null;
+        forgetScreens();listing.reset(here.section);
+        beginCatalog(here);
+        if(background){fallbackPending=true;return;}
+        fallbackPending=false;
+        if(web==null)configure();
+        webMode(false);web.loadUrl(here.url);
     }
     private void holdCatalog(){
         stage.removeCallbacks(readFeed);stage.removeCallbacks(focusItem);feed.suspendArt();
-        if(mounted&&!disposed)web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('sleep')",null);
+        if(web!=null&&!direct&&mounted&&!disposed)web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('sleep')",null);
     }
     private void website(){
         if(page.section==SITE){setMenu(false);return;}
+        if(direct||web==null){visit(new Place(SITE,page.url==null?Destinations.HOME:page.url),true);return;}
         if(page==loaded&&mounted){
+            forgetScreens();
             web.evaluateJavascript(LOCAL+" && window.oprawaTv?.site()",null);
             stage.removeCallbacks(readFeed);stage.removeCallbacks(focusItem);
             pickRequest++;generation++;
@@ -412,6 +503,7 @@ public final class BrowserActivity extends Activity {
         if(page.section==FAV||page.section==HISTORY)displayLibrary(saved.index());
     }
     private void setMenu(boolean show){
+        if(show)queuedPath=null;
         if(show&&playing!=null&&video==null&&nativePlayer==null)cancelPick();
         hideNotice.run();menu=show;mouse=false;
         int active=page.section<=SETTINGS?page.section:HOME;
@@ -447,6 +539,7 @@ public final class BrowserActivity extends Activity {
         if("'away'".equals(key)||"'here'".equals(key)){
             feed.away(menu);
             if(!menu)feed.resumeArt();
+            if(direct||web==null)return;
             web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd("+key+")",null);
             scheduleRead(0);
             return;
@@ -457,7 +550,9 @@ public final class BrowserActivity extends Activity {
         if(!"23".equals(key))return;
         page.index=feed.index();
         if(feed.canOpenSite()){website();return;}
+        if(direct&&requesting){queuedPath=item==null?null:item.path;return;}
         if(feed.more()){
+            if(direct){if(listing.getNext()!=null)fetchPage(listing.getNext(),0);return;}
             web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('more')",v->scheduleRead(50));return;
         }
         if(item==null)return;
@@ -485,6 +580,30 @@ public final class BrowserActivity extends Activity {
         if(!mounted||page!=loaded||disposed||nativePlayer!=null||video!=null||background)return;
         final Place here=page;
         final int request=++pickRequest;
+        if(direct){
+            FeedItem row=listing.fresh(item.path,android.os.SystemClock.elapsedRealtime());
+            if(row!=null&&!row.getSources().isEmpty()){
+                directChoice(item,part,row,request);
+                return;
+            }
+            reader.read(POST,item.path,null,result->{
+                if(disposed||background||page!=here||!direct||request!=pickRequest||nativePlayer!=null||video!=null)return;
+                if(result==null||result.getItems().isEmpty()){
+                    android.app.Dialog retry=PlayerMenu.create(this,"Видео недоступно",
+                            java.util.Arrays.asList("Повторить","Открыть на сайте Boosty"),-1,index->{
+                                if(request!=pickRequest||!inCatalog()||menu)return;
+                                if(index==0)pickVideo(item,part);
+                                else {cancelPick();openSitePost(item);}
+                            });
+                    retry.setOnCancelListener(d->cancelPick());
+                    retry.setOnDismissListener(d->immersive());
+                    retry.show();
+                    return;
+                }
+                directChoice(item,part,result.getItems().get(0),request);
+            });
+            return;
+        }
         String query=LOCAL+" && window.oprawaPick?.("+JSONObject.quote(item.path)+","+Math.max(0,part)+")";
         web.evaluateJavascript(query,raw->{
             if(disposed||background||page!=here||pickRequest!=request||video!=null||nativePlayer!=null)return;
@@ -501,64 +620,78 @@ public final class BrowserActivity extends Activity {
                     }
                 }
             }catch(JSONException ignored){choice.sources.clear();}
-            if(count>1&&part<0){
-                String[] parts=new String[count];
-                for(int n=0;n<count;n++)parts[n]="Видео "+(n+1);
-                android.app.Dialog picker=PlayerMenu.create(this,"Что смотреть?",java.util.Arrays.asList(parts),
-                        -1,i->pickVideo(item,i));
-                picker.setOnCancelListener(d->cancelPick());
-                picker.setOnDismissListener(d->immersive());
-                picker.show();
-                return;
-            }
-            if(choice.sources.isEmpty()){
-                if(part>0){cancelPick();openSitePost(item);return;}
-                webPlayback(item,request);
-                return;
-            }
-            final boolean track=part<=0;
-            int start=track?resumeAt():0;
-            if(track&&historyEnabled())library.remember(item);
-            web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('restore')",null);
-            holdCatalog();pauseMedia();web.onPause();
-            web.setVisibility(View.INVISIBLE);rail.setVisibility(View.GONE);
-            progress.setVisibility(View.GONE);hideNotice.run();pointer.stop();
-            String title=item.title+(count>1?"   ·   Видео "+(part+1):"");
-            nativePlayer=new NativePlayer(this,stage,prefs,choice,title,item.author,feed.portrait(),web.getSettings().getUserAgentString(),
-                new NativePlayer.Host(){
-                    @Override public boolean favorite(){return library.favorite(item.path);}
-                    @Override public boolean toggleFavorite(){return library.toggle(item);}
-                    @Override public void author(){
-                        int end=item.path.indexOf('/',1);
-                        String path=end>0?item.path.substring(0,end):item.path;
-                        exit(false);
-                        if(!disposed&&!isFinishing()&&!background)
-                            openEntry(new Library.Entry(path,item.author,item.author,0,0));
-                    }
-                    @Override public void exit(boolean website){
-                        nativePlayer=null;playing=null;
-                        if(disposed||isFinishing())return;
-                        web.setVisibility(View.VISIBLE);webMode(false);
-                        rail.setVisibility(View.VISIBLE);immersive();
-                        if(!background)web.onResume();
-                        if(website)openSitePost(item);
-                        else if(!background)catalogKey("'here'");
-                    }
-                    @Override public void save(int seconds,int length){
-                        if(track&&historyEnabled()&&!disposed)
-                            library.remember(new Library.Entry(item.path,item.title,item.author,seconds,length));
-                    }
-                    @Override public void immersive(){BrowserActivity.this.immersive();}
-                });
-            nativePlayer.open(start*1000L);
+            playChoice(item,part,count,choice,request);
         });
+    }
+    private void directChoice(Library.Entry item,int part,FeedItem row,int request){
+        int count=row.getSources().size();
+        int slot=Math.max(0,part);
+        PlaybackPolicy choice=new PlaybackPolicy();
+        if(slot<count)choice.sources.putAll(row.getSources().get(slot).sources);
+        playChoice(item,part,count,choice,request);
+    }
+    private void playChoice(Library.Entry item,int part,int count,PlaybackPolicy choice,int request){
+        if(count>1&&part<0){
+            String[] parts=new String[count];
+            for(int n=0;n<count;n++)parts[n]="Видео "+(n+1);
+            android.app.Dialog picker=PlayerMenu.create(this,"Что смотреть?",java.util.Arrays.asList(parts),
+                    -1,i->pickVideo(item,i));
+            picker.setOnCancelListener(d->cancelPick());
+            picker.setOnDismissListener(d->immersive());
+            picker.show();
+            return;
+        }
+        if(choice.sources.isEmpty()){
+            if(direct||part>0){cancelPick();openSitePost(item);return;}
+            webPlayback(item,request);
+            return;
+        }
+        final boolean track=part<=0;
+        int start=track?resumeAt():0;
+        if(track&&historyEnabled())library.remember(item);
+        holdCatalog();
+        if(web!=null){
+            web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('restore')",null);
+            pauseMedia();web.onPause();web.setVisibility(View.INVISIBLE);
+        }
+        rail.setVisibility(View.GONE);
+        progress.setVisibility(View.GONE);hideNotice.run();pointer.stop();
+        String title=item.title+(count>1?"   ·   Видео "+(part+1):"");
+        nativePlayer=new NativePlayer(this,stage,prefs,choice,title,item.author,feed.portrait(),
+            direct?FeedClient.USER_AGENT:web.getSettings().getUserAgentString(),
+            new NativePlayer.Host(){
+                @Override public boolean favorite(){return library.favorite(item.path);}
+                @Override public boolean toggleFavorite(){return library.toggle(item);}
+                @Override public void author(){
+                    int end=item.path.indexOf('/',1);
+                    String path=end>0?item.path.substring(0,end):item.path;
+                    exit(false);
+                    if(!disposed&&!isFinishing()&&!background)
+                        openEntry(new Library.Entry(path,item.author,item.author,0,0));
+                }
+                @Override public void exit(boolean website){
+                    nativePlayer=null;playing=null;
+                    if(disposed||isFinishing())return;
+                    if(web!=null){web.setVisibility(View.VISIBLE);webMode(false);}
+                    rail.setVisibility(View.VISIBLE);immersive();
+                    if(!background&&web!=null)web.onResume();
+                    if(website)openSitePost(item);
+                    else if(!background)catalogKey("'here'");
+                }
+                @Override public void save(int seconds,int length){
+                    if(track&&historyEnabled()&&!disposed)
+                        library.remember(new Library.Entry(item.path,item.title,item.author,seconds,length));
+                }
+                @Override public void immersive(){BrowserActivity.this.immersive();}
+            });
+        nativePlayer.open(start*1000L);
     }
     private void openSitePost(Library.Entry item){
         visit(new Place(SITE,Destinations.fromInput("boosty.to"+item.path)),true);
     }
     private void cancelPick(){
-        pickRequest++;playing=null;
-        if(!disposed&&mounted)web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('restore')",null);
+        pickRequest++;playing=null;queuedPath=null;
+        if(!disposed&&!direct&&web!=null&&mounted)web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('restore')",null);
     }
     private void openAuthor() {
         EditText text = new EditText(this);
@@ -678,8 +811,8 @@ public final class BrowserActivity extends Activity {
         hud.hide();hideNotice.run();
         int pos=resumeAt();
         qualityRequest++;
-        String[] choices={"720p","480p   ·   Меньше нагрузка","1080p","Авто","Позиция и запас видео"};
-        if(pos>0)choices=new String[]{"Продолжить с "+PlayerHud.clock(pos),"720p","480p   ·   Меньше нагрузка","1080p","Авто","Позиция и запас видео"};
+        String[] choices={"720p","480p","1080p","Авто","Позиция и запас видео"};
+        if(pos>0)choices=new String[]{"Продолжить с "+PlayerHud.clock(pos),"720p","480p","1080p","Авто","Позиция и запас видео"};
         View source=video;
         new AlertDialog.Builder(this).setTitle("Качество видео")
                 .setItems(choices,(d,i)->{
@@ -741,6 +874,7 @@ public final class BrowserActivity extends Activity {
         else if(feed.canOpenSite())website();
     }
     private void move(int key,KeyEvent e){
+        queuedPath=null;
         boolean initial=e.getRepeatCount()==0;
         if(menu){
             if(key==KEYCODE_DPAD_RIGHT){if(initial)activate(selected);return;}
@@ -765,7 +899,7 @@ public final class BrowserActivity extends Activity {
             if(!feed.move(key))setMenu(true);
             page.index=feed.index();
             stage.removeCallbacks(focusItem);
-            if(!menu)stage.postDelayed(focusItem,65);
+            if(!menu&&!direct)stage.postDelayed(focusItem,65);
         }
     }
     @Override public boolean dispatchKeyEvent(KeyEvent e){
@@ -830,7 +964,8 @@ public final class BrowserActivity extends Activity {
         super.onResume();background=false;
         if(nativePlayer!=null){nativePlayer.resume();immersive();return;}
         if(web!=null&&!disposed)web.onResume();immersive();
-        if(web!=null&&!disposed&&page==loaded&&mounted&&video==null&&!menu)catalogKey("'here'");
+        if(fallbackPending&&page==loaded&&!direct)fallbackCatalog(page);
+        if(!disposed&&page!=null&&page==loaded&&mounted&&video==null&&!menu)catalogKey("'here'");
         if(playing!=null){stage.removeCallbacks(bookmark);stage.postDelayed(bookmark,4000);}
     }
     @Override protected void onPause(){
@@ -843,14 +978,16 @@ public final class BrowserActivity extends Activity {
         stage.removeCallbacks(hold);stage.removeCallbacks(bookmark);
         okHeld=false;pointer.stop();remember();pauseMedia();
         if(web!=null&&!disposed)web.onPause();
-        showMetrics(false);persistCookies();super.onPause();
+        showMetrics(false);if(web!=null)persistCookies();super.onPause();
     }
     @Override protected void onDestroy(){
+        reader.close();
         if(nativePlayer!=null){nativePlayer.close();nativePlayer=null;}
         if(localPlayer!=null&&localPlayer.visible())localPlayer.close();
         stage.removeCallbacks(readFeed);stage.removeCallbacks(focusItem);stage.removeCallbacks(bookmark);feed.close();
         leaveVideo(true);
-        if(web!=null&&!disposed){disposed=true;stage.removeView(web);web.destroy();}
+        if(!disposed)releaseWeb();
+        disposed=true;
         super.onDestroy();
     }
 }

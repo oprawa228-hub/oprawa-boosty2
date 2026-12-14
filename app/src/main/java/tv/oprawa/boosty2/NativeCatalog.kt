@@ -18,7 +18,18 @@ import kotlin.math.*
 /** Opaque screen from the first draw. Nothing is rendered by the page underneath. */
 @SuppressLint("ViewConstructor")
 internal class NativeCatalog(context: Context) : View(context) {
-    private class Card(val entry: Library.Entry, val date: String, val video: Boolean,
+    // Deliberately detached from the view. Never retain layouts, artwork URLs or bitmaps on the back stack.
+    class Snapshot internal constructor(
+        internal val section: Int,
+        internal val entries: List<Library.Entry>,
+        internal val videos: BooleanArray,
+        internal val anchor: CatalogFocus.Anchor,
+        internal val scroll: Float,
+        internal val ended: Boolean,
+        internal val direct: Boolean
+    )
+
+    private class Card(val entry: Library.Entry, val video: Boolean,
                        val cover: String, val avatar: String) {
         val tone = tones[Math.floorMod(entry.author.hashCode(), tones.size)]
         val initials = entry.author.trim().split(' ').filter(String::isNotEmpty).take(2)
@@ -31,9 +42,11 @@ internal class NativeCatalog(context: Context) : View(context) {
     private val focus = CatalogFocus()
     // Author pages often omit the per-post avatar already shown in subscriptions.
     private val avatars = android.util.LruCache<String,String>(120)
+    private val covers = android.util.LruCache<String,String>(240)
     private var cards = emptyList<Card>()
     private var section = HOME
     private var state = "loading"
+    private var direct = false
     private var away = false
     private var scroll = 0f
     private var scale = 1f
@@ -73,7 +86,8 @@ internal class NativeCatalog(context: Context) : View(context) {
         }
     }
     private val hero get() = focus.hero
-    private val hasFooter get() = cards.isNotEmpty() && section != SUBS && section != POST
+    private val hasFooter get() = cards.isNotEmpty() && state != "end" && section != POST &&
+        (direct || section != SUBS)
     private val first get() = if (hero) 1 else 0
     private val person get() = section == SUBS
     private val step get() = if (person) 211f else 222f
@@ -94,8 +108,8 @@ internal class NativeCatalog(context: Context) : View(context) {
     fun current(): Library.Entry? = cards.getOrNull(index())?.entry
     fun portrait(): Bitmap? = cards.getOrNull(index())?.avatar?.takeIf { it.isNotBlank() }?.let { art.get(it,true) }
     fun isVideo() = cards.getOrNull(index())?.video == true
-    fun canOpenSite() = slow || state == "login" || state == "empty" || (state == "end" && focus.more)
-    fun more() = focus.more && state != "more"
+    fun canOpenSite() = cards.isEmpty() && (slow || state == "login" || state == "empty")
+    fun more() = (direct && state == "continue") || (focus.more && state != "more")
     fun pending() = state == "loading" || state == "more"
     fun away(value: Boolean) {
         away = value
@@ -109,10 +123,41 @@ internal class NativeCatalog(context: Context) : View(context) {
         removeCallbacks(updateTime)
         updateTime.run()
     }
-    fun close() { avatars.evictAll(); removeCallbacks(delayed); removeCallbacks(updateTime); art.close() }
+    fun close() {
+        covers.evictAll()
+        avatars.evictAll()
+        removeCallbacks(delayed)
+        removeCallbacks(updateTime)
+        art.close()
+    }
+
+    fun capture(): Snapshot? {
+        if (cards.isEmpty()) return null
+        return Snapshot(section, cards.map { it.entry }, BooleanArray(cards.size) { cards[it].video },
+            focus.capture(), scroll, state == "end", direct)
+    }
+
+    /** Called after begin. The next packet belongs to a fresh revision sequence. */
+    fun restore(s: Snapshot) {
+        if (s.section != section || s.entries.isEmpty()) return
+        removeCallbacks(delayed)
+        rev = 0
+        slow = false
+        touched = -1
+        state = if (s.ended) "end" else "ready"
+        direct = s.direct
+        cards = s.entries.mapIndexed { i, entry ->
+            Card(entry, s.videos[i], covers.get(entry.path).orEmpty(),
+                avatars.get(entry.path.substringBefore("/posts/")).orEmpty())
+        }
+        focus.restore(s.anchor, cards.map { it.entry.path }, hasFooter)
+        scroll = s.scroll
+        repaint()
+    }
 
     fun begin(id: Int, requested: Int) {
         section = id
+        direct = false
         cards = emptyList()
         focus.reset(id, requested)
         scroll = 0f
@@ -136,12 +181,25 @@ internal class NativeCatalog(context: Context) : View(context) {
         repaint()
     }
     fun login() {
+        covers.evictAll()
+        avatars.evictAll()
         error()
         state = "login"
         repaint()
     }
 
-    /** The only fields crossing the catalog boundary are display metadata and item paths. */
+    /** FeedParser already checked artwork addresses. Never retain FeedItem or its playback choices. */
+    fun present(items: List<FeedItem>, status: String) {
+        if (status !in states && status != "continue") return
+        updateCards(status, 0, true) { fresh ->
+            for (i in 0 until min(MAX_ROWS, items.size)) {
+                val item = items[i]
+                addCard(fresh, item.entry, item.video, item.cover, item.avatar)
+            }
+        }
+    }
+
+    /** Web fallback packets carry the same display metadata with their own revision sequence. */
     fun accept(raw: String?): Boolean {
         if (raw == null || raw == "null" || raw.length > 300000 || !raw.startsWith("[")) return false
         try {
@@ -151,26 +209,56 @@ internal class NativeCatalog(context: Context) : View(context) {
             val status = packet.getString(1)
             if (status !in states) return false
             val rows = packet.getJSONArray(2)
-            val list = ArrayList<Card>()
-            val paths = HashSet<String>()
-            for (i in 0 until min(120, rows.length())) {
-                val row = rows.optJSONArray(i) ?: continue
-                val entry = Library.Entry(row.optString(0),row.optString(1),row.optString(2),0,0)
-                if (entry.path.isEmpty() || !paths.add(entry.path) || person == entry.path.contains("/posts/")) continue
-                val authorPath = entry.path.substringBefore("/posts/")
-                val avatar = row.optString(6).take(2048)
-                if (avatar.isNotEmpty()) avatars.put(authorPath, avatar)
-                list.add(Card(entry,row.optString(3).take(28),row.optBoolean(4),
-                    row.optString(5).take(2048),avatars.get(authorPath).orEmpty()))
+            updateCards(status, revision, false) { fresh ->
+                for (i in 0 until min(MAX_ROWS, rows.length())) {
+                    val row = rows.optJSONArray(i) ?: continue
+                    val entry = Library.Entry(row.optString(0),row.optString(1),row.optString(2),0,0)
+                    // Slot 3 stays reserved for wire compatibility.
+                    addCard(fresh, entry, row.optBoolean(4),
+                        ArtworkPolicy.address(row.optString(5)).orEmpty(),
+                        ArtworkPolicy.address(row.optString(6)).orEmpty())
+                }
             }
-            rev = revision
-            state = if (list.isEmpty() && status in listOf("end","ready")) "empty" else status
-            if (state != "loading") { slow = false; removeCallbacks(delayed) }
-            cards = list
-            focus.submit(cards.map { it.entry.path },hasFooter)
-            repaint()
             return true
         } catch (_: JSONException) { return false }
+    }
+
+    private fun addCard(fresh: MutableMap<String, Card>, entry: Library.Entry,
+                        video: Boolean, cover: String, avatar: String) {
+        if (entry.path.isEmpty() || person == entry.path.contains("/posts/")) return
+        // A duplicate without playback permission wins over an older playable card.
+        val duplicate = fresh[entry.path]
+        if (duplicate != null && (!duplicate.video || video)) return
+        val authorPath = entry.path.substringBefore("/posts/")
+        if (avatar.isNotEmpty()) avatars.put(authorPath, avatar)
+        if (cover.isNotEmpty()) covers.put(entry.path, cover)
+        else if (state != "loading" && state != "more") covers.remove(entry.path)
+        val icon = avatars.get(authorPath).orEmpty()
+        val previous = cards.getOrNull(fresh.size)
+        fresh[entry.path] = if (previous != null && previous.entry.path == entry.path &&
+            previous.entry.title == entry.title && previous.entry.author == entry.author &&
+            previous.video == video && previous.cover == cover && previous.avatar == icon) {
+            previous // Keep measured text layouts when a new page only appends rows.
+        } else Card(entry, video, cover, icon)
+    }
+
+    private inline fun updateCards(status: String, revision: Int, fromApi: Boolean,
+                                   fill: (MutableMap<String, Card>) -> Unit) {
+        val fresh = LinkedHashMap<String, Card>()
+        direct = fromApi
+        rev = revision
+        state = status
+        if (status == "login") {
+            covers.evictAll()
+            avatars.evictAll()
+        } else if (status != "empty") fill(fresh)
+        val order = focus.refreshOrder(fresh.keys.toList(), status, MAX_ROWS)
+        val previous = if (order.any { it !in fresh }) cards.associateBy { it.entry.path } else emptyMap()
+        cards = order.mapNotNull { fresh[it] ?: previous[it] }
+        if (cards.isEmpty() && state == "ready") state = "empty"
+        if (state != "loading") { slow = false; removeCallbacks(delayed) }
+        focus.submit(order, hasFooter)
+        repaint()
     }
     fun move(key: Int): Boolean {
         if (!focus.move(key)) return false
@@ -197,14 +285,12 @@ internal class NativeCatalog(context: Context) : View(context) {
         }
         invalidate()
     }
-    private fun footerText() = when(state) {
-        "more" -> "Загружаем…"
-        "end" -> "Открыть страницу Boosty"
-        else -> "Загрузить ещё"
-    }
+    private fun footerText() = if (state == "more") "Загружаем…" else "Загрузить ещё"
     private fun emptyAction() = when(state) {
+        "continue" -> "Загрузить ещё"
         "login" -> "Войти на сайте"
         "error" -> "Повторить"
+        "end" -> "Нет доступных публикаций"
         else -> "Открыть на сайте"
     }
     override fun onSizeChanged(w: Int,h: Int,oldW: Int,oldH: Int) {
@@ -300,8 +386,7 @@ internal class NativeCatalog(context: Context) : View(context) {
             .also { item.featured = it }
         val y = 67f + (h - title.height - 83f)/2
         avatar(c,item,131f,y+13,13f)
-        val len = label(c,item.entry.author,153f,y+18,15f,WHITE,190f)
-        if(item.date.isNotBlank()) label(c,"·  "+item.date,160f+len,y+18,14f,MUTED,329f-len)
+        label(c,item.entry.author,153f,y+18,15f,WHITE,357f)
         c.save(); c.translate(118f,y+35); title.draw(c); c.restore()
         val by = y+title.height+47
         val bg = if (focused) WHITE else 0xff363a40.toInt()
@@ -338,8 +423,7 @@ internal class NativeCatalog(context: Context) : View(context) {
         val title = item.line ?: headline(item.entry.title,16f,268,2).also { item.line = it }
         c.save(); c.translate(x,y+151); title.draw(c); c.restore()
         avatar(c,item,x+10,y+198,10f)
-        val len = label(c,item.entry.author,x+26,y+202.5f,13f,MUTED,124f)
-        if(item.date.isNotBlank()) label(c,"·  "+item.date,x+32+len,y+202.5f,13f,MUTED,234-len)
+        label(c,item.entry.author,x+26,y+202.5f,13f,MUTED,w-26f)
     }
     private fun header(c: Canvas) {
         clip(c,L,15f,30f,30f,8f)
@@ -380,13 +464,17 @@ internal class NativeCatalog(context: Context) : View(context) {
             "login" -> "Войдите в Boosty" to "После входа здесь появятся публикации ваших авторов."
             "error" -> "Не удалось загрузить страницу" to "Проверьте подключение и повторите попытку."
             "loading" -> "Загрузка занимает больше времени" to "Можно подождать или открыть страницу в Boosty."
+            "continue" -> "Пока нет подходящих записей" to "Нажмите ОК, чтобы посмотреть следующие публикации."
+            "end" -> emptyAction() to "Выберите другой раздел в меню слева."
             else -> (if(person) "Подписок пока не видно" else if(section==VIDEO) "В этой части ленты нет видео"
                      else "Нет доступных публикаций") to "Проверьте доступ на странице Boosty."
         }
         label(c,heading,130f,245f,26f,WHITE,560f,true)
         label(c,explanation,130f,280f,16f,MUTED,535f)
-        box(c,130f,313f,186f,42f,21f,WHITE)
-        label(c,emptyAction(),223f,340f,16f,BG,175f,true,true)
+        if (state != "end") {
+            box(c,130f,313f,186f,42f,21f,WHITE)
+            label(c,emptyAction(),223f,340f,16f,BG,175f,true,true)
+        }
         clip(c,715f,197f,157f,157f,38f)
         bitmap(c,brand,715f,197f,157f,157f)
         c.restore()
@@ -434,7 +522,7 @@ internal class NativeCatalog(context: Context) : View(context) {
         val v = (y-top)/scale
         if(u !in 0f..838f || v<56) return -1
         val cy = v+scroll
-        if(cards.isEmpty()) return if (v in 310f..358f && u in 35f..230f) 0 else -1
+        if(cards.isEmpty()) return if (state != "end" && v in 310f..358f && u in 35f..230f) 0 else -1
         if(hero && cy in 67f..(67+heroHeight)) return 0
         if(hasFooter && cy in footerY..(footerY+49f)) return cards.size
         if(cy<gridY || u%stride>cardWidth) return -1
@@ -462,6 +550,7 @@ internal class NativeCatalog(context: Context) : View(context) {
         return true
     }
     private companion object {
+        const val MAX_ROWS=120
         const val HOME=1
         const val SUBS=2
         const val VIDEO=3

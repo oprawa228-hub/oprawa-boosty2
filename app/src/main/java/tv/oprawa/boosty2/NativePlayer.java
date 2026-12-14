@@ -19,6 +19,7 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.Log;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
@@ -34,6 +35,7 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
 import static android.view.KeyEvent.*;
@@ -59,12 +61,14 @@ final class NativePlayer implements Player.Listener {
     private final SurfaceView picture;
     private final ExoPlayer player;
     private final Handler ui=new Handler(Looper.getMainLooper());
-    private int quality,source,direction,waits,previousDrops,previousRendered;
-    private long heldSince,previousCheck,positionBeforeError,lastSave,healthySince;
+    private int quality,source,direction,waits,observedHeight,loadId;
+    private long heldSince,positionBeforeError,lastSave,healthySince;
+    private final DropWindow drops=new DropWindow();
+    private final TreeSet<Integer> knownHeights=new TreeSet<>();
     private final PlayerControls controls=new PlayerControls();
     private boolean night,starred,lastShown;
     private int lastState=-1,lastHeight=-1,lastQuality=-1;
-    private boolean closed,pausedByApp,metrics,firstFrame,held,pressed,retried,reduced,loaded,failed;
+    private boolean closed,pausedByApp,metrics,firstFrame,held,pressed,retried,loaded,failed,playOnRetry;
     private Dialog dialog;
     private final Runnable tick=this::tick, repeat=this::repeatStep;
     private final Runnable longClick=()->{
@@ -102,7 +106,8 @@ final class NativePlayer implements Player.Listener {
         layer.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
             if(r-l!=or-ol||b-t!=ob-ot)fit();
         });
-        OkHttpDataSource.Factory http=new OkHttpDataSource.Factory(HTTP).setUserAgent(ua);
+        String appAgent=ua==null||ua.trim().isEmpty()?"OprawaBoosty/2.0 (Android TV)":ua;
+        OkHttpDataSource.Factory http=new OkHttpDataSource.Factory(HTTP).setUserAgent(appAgent);
         player=new ExoPlayer.Builder(a)
                 .setRenderersFactory(new DefaultRenderersFactory(a).setEnableDecoderFallback(true))
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(http))
@@ -127,8 +132,9 @@ final class NativePlayer implements Player.Listener {
     private void load(int next,long time,boolean play){
         if(closed)return;
         discardSeek();userSeek=false;
-        source=next;failed=false;firstFrame=false;loaded=false;
-        previousCheck=healthySince=0;
+        ++loadId;
+        source=next;failed=false;firstFrame=false;loaded=false;playOnRetry=play;
+        drops.reset();healthySince=0;observedHeight=0;
         positionBeforeError=Math.max(0,time);
         if(source==0){failure();return;}
         applyLimit();
@@ -141,7 +147,7 @@ final class NativePlayer implements Player.Listener {
     }
 
     private void applyLimit(){
-        int h=quality==AUTO?(reduced?480:720):quality;
+        int h=options.limit(quality);
         int w=h>=1080?1920:h>=720?1280:h>=480?854:(h*16+8)/9;
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                 .setMaxVideoSize(w,h).setMaxVideoFrameRate(60)
@@ -158,7 +164,13 @@ final class NativePlayer implements Player.Listener {
         if(lp.width!=width||lp.height!=height){lp.width=width;lp.height=height;picture.setLayoutParams(lp);}
     }
 
-    @Override public void onVideoSizeChanged(VideoSize size){fit();}
+    @Override public void onVideoSizeChanged(VideoSize size){
+        if(size.height>0&&observedHeight!=size.height){
+            observedHeight=size.height;
+            drops.reset();
+        }
+        fit();
+    }
     @Override public void onRenderedFirstFrame(){
         if(closed)return;
         if(!firstFrame){firstFrame=true;reveal();}
@@ -166,7 +178,7 @@ final class NativePlayer implements Player.Listener {
     @Override public void onIsPlayingChanged(boolean active){
         if(closed)return;
         healthySince=active?SystemClock.elapsedRealtime():0;
-        previousCheck=0;
+        drops.reset();
         layer.setKeepScreenOn(active||player.getPlaybackState()==Player.STATE_BUFFERING);
         if(!active)save();
         if(active&&controls.visible())reveal();else render();
@@ -185,11 +197,12 @@ final class NativePlayer implements Player.Listener {
         if(closed)return;
         long pos=Math.max(0,player.getCurrentPosition());
         if(pos>0)positionBeforeError=pos;
-        int other=options.choose(quality,source);
+        playOnRetry=!pausedByApp&&(controls.seeking()?controls.resumePlayback():player.getPlayWhenReady());
         if(retried||pausedByApp){failure();return;}
+        int other=options.retry(quality,source,observedHeight);
+        int failedLoad=loadId;
         retried=true;
-        boolean play=controls.seeking()?controls.resumePlayback():player.getPlayWhenReady();
-        ui.post(()->{if(!closed)load(other==0?source:other,positionBeforeError,play);});
+        ui.post(()->{if(!closed&&failedLoad==loadId)load(other,positionBeforeError,playOnRetry);});
     }
     private void failure(){
         discardSeek();failed=true;
@@ -197,7 +210,7 @@ final class NativePlayer implements Player.Listener {
         if(dialog!=null){dialog.dismiss();dialog=null;}
         if(pausedByApp||closed)return;
         menu("Видео не запустилось",java.util.Arrays.asList("Повторить","Открыть на сайте Boosty","К каталогу"),-1,i->{
-            if(i==0){retried=false;load(options.choose(quality,0),positionBeforeError,true);}
+            if(i==0){retried=false;load(options.choose(quality,0),positionBeforeError,playOnRetry);}
             else leave(i==1);
         });
     }
@@ -230,7 +243,7 @@ final class NativePlayer implements Player.Listener {
         hud.buffering(free&&buffering&&!seeking);
         if(shown){
             hud.update(player.getCurrentPosition(),player.getDuration(),player.getBufferedPosition(),
-                    player.getPlayWhenReady(),quality==AUTO?"Авто":quality+"p",player.getPlaybackParameters().speed,
+                    player.getPlayWhenReady(),qualityLabel(quality),player.getPlaybackParameters().speed,
                     controls,starred,metrics);
         }
         // Keep the clean frame free of timeline layout, formatting and paint work.
@@ -269,6 +282,7 @@ final class NativePlayer implements Player.Listener {
         if(closed||pausedByApp)return;
         long now=SystemClock.elapsedRealtime();
         if(player.isPlaying()){
+            if(firstFrame)positionBeforeError=Math.max(0,player.getCurrentPosition());
             if(now-lastSave>=15000){lastSave=now;save();}
             if(healthySince>0&&now-healthySince>=30000)retried=false;
             checkDrops(now);
@@ -276,20 +290,36 @@ final class NativePlayer implements Player.Listener {
         render();
         ui.postDelayed(tick,controls.visible()&&dialog==null&&player.isPlaying()?350:1000);
     }
+    // Enumerate only video renditions the renderer actually supports. Refresh this
+    // on demand, leaving the normal playback tick free of track enumeration.
+    private List<Integer> videoHeights(){
+        List<Integer> heights=new ArrayList<>();
+        if(source<0)for(Tracks.Group group:player.getCurrentTracks().getGroups()){
+            if(group.getType()!=C.TRACK_TYPE_VIDEO)continue;
+            for(int i=0;i<group.length;i++){
+                int height=group.getTrackFormat(i).height;
+                if(height>0&&group.isTrackSupported(i))heights.add(height);
+            }
+        }
+        knownHeights.addAll(heights);
+        return heights;
+    }
     private void checkDrops(long now){
-        if(quality!=AUTO||reduced||player.getVideoSize().height<=480||!firstFrame)return;
-        if(previousCheck!=0&&now-previousCheck<6500)return;
+        int height=player.getVideoSize().height;
+        if(quality!=AUTO||height<=480||height>options.limit(AUTO)||!firstFrame||dialog!=null){
+            drops.reset();
+            return;
+        }
+        if(!drops.due(now))return;
         DecoderCounters d=player.getVideoDecoderCounters();
         if(d==null)return;
         d.ensureUpdated();
-        int shown=d.renderedOutputBufferCount,missed=d.droppedBufferCount;
-        if(previousCheck!=0&&shouldReduce(now-previousCheck,shown-previousRendered,missed-previousDrops)){
-            reduced=true;
-            if(source<0)applyLimit();
-            else if(options.sources.containsKey(480))load(480,player.getCurrentPosition(),true);
-            reveal();
-        }
-        previousCheck=now;previousRendered=shown;previousDrops=missed;
+        if(!drops.sample(now,d.renderedOutputBufferCount,d.droppedBufferCount))return;
+        int next=options.reduce(quality,source,height,videoHeights());
+        if(next==0)return;
+        drops.reset();
+        if(next==source)applyLimit();
+        else load(next,player.getCurrentPosition(),player.getPlayWhenReady());
     }
 
     private void save(){
@@ -341,7 +371,7 @@ final class NativePlayer implements Player.Listener {
         ui.postDelayed(repeat,175);
     }
     private void seek(long to){
-        userSeek=true;previousCheck=0;
+        userSeek=true;drops.reset();positionBeforeError=Math.max(0,to);
         player.seekTo(to);
         if(player.getPlaybackState()==Player.STATE_READY)userSeek=false;
     }
@@ -393,23 +423,16 @@ final class NativePlayer implements Player.Listener {
         d.show();
     }
     private void qualities(){
-        List<Integer> levels=new ArrayList<>();
+        videoHeights();
+        List<Integer> levels=options.levels(knownHeights);
         List<String> labels=new ArrayList<>();
-        levels.add(AUTO);labels.add("Авто    ·    до 720p");
-        for(int h:options.sources.descendingKeySet())if(h>0){
-            levels.add(h);labels.add(h+"p"+(h==480?"    ·    Меньше нагрузка":""));
-        }
-        if(levels.size()==1&&options.adaptive()){
-            for(int h:new int[]{1080,720,480,360}){
-                levels.add(h);labels.add("До "+h+"p");
-            }
-        }
+        for(int h:levels)labels.add(qualityLabel(h));
         menu("Качество видео",labels,Math.max(0,levels.indexOf(quality)),index->{
             int h=levels.get(index);
             prefs.edit().putInt("nativeHeight",h).apply();
-            quality=h;reduced=false;retried=false;
+            quality=h;drops.reset();retried=false;
             int next=options.choose(h,0);
-            if(next==source){applyLimit();previousCheck=0;reveal();}
+            if(next==source){applyLimit();reveal();}
             else load(next,player.getCurrentPosition(),player.getPlayWhenReady());
         });
     }

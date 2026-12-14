@@ -13,8 +13,8 @@ android {
         applicationId 'tv.oprawa.boosty2'
         minSdk 26
         targetSdk 36
-        versionCode 6
-        versionName '2.0.0-preview.5'
+        versionCode 7
+        versionName '2.0.0-preview.6'
     }
     buildFeatures { buildConfig true }
     compileOptions {
@@ -41,6 +41,7 @@ android {
 }
 
 dependencies {
+    implementation 'com.google.code.gson:gson:2.11.0'
     def media3 = '1.8.1'
     implementation "androidx.media3:media3-exoplayer:$media3"
     implementation "androidx.media3:media3-exoplayer-hls:$media3"
