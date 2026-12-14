@@ -115,9 +115,18 @@ final class SettingsView extends View {
         label(c, action, 662, cy, 184, 15, WHITE, Paint.Align.LEFT, false);
     }
 
+    private float rail;
+    void slide(float progress) {
+        rail=progress;
+        if(getVisibility()==VISIBLE)invalidate();
+    }
+    private float shift(){
+        return RailMotion.shift(rail)*getResources().getDisplayMetrics().density/Math.max(.001f,scale);
+    }
+
     private void drawRow(Canvas c, int item) {
         float top = TOPS[item], cy = top + ROW_HEIGHT / 2;
-        boolean focus = selected == item;
+        boolean focus = selected == item && rail==0;
         int detail = focus ? INK : MUTED;
         box(c, LEFT, top, RIGHT, top + ROW_HEIGHT, 11, focus ? WHITE : ROW);
         label(c, ROWS[item], LEFT + 17, cy, item == 0 ? 260 : 377, 16,
@@ -145,36 +154,48 @@ final class SettingsView extends View {
         c.save();
         c.translate(startX, startY);
         c.scale(scale, scale);
+        float slide = shift();
+        c.translate(slide,0);
         label(c, "Настройки", LEFT, 46, 420, 29, WHITE, Paint.Align.LEFT, true);
-        label(c, VERSION, 861, 46, 350, 15, MUTED, Paint.Align.RIGHT, true);
+        label(c, VERSION, 861 - slide, 46, 350, 15, MUTED, Paint.Align.RIGHT, true);
         label(c, "На этом устройстве", LEFT, 89, 420, 16, WHITE, Paint.Align.LEFT, true);
         label(c, "Приложение", LEFT, 308, 420, 16, WHITE, Paint.Align.LEFT, true);
         for (int i = 0; i < ROWS.length; i++) drawRow(c, i);
-        box(c, 525, 80, 861, 463, 17, PANEL);
-        label(c, "В каталоге", 545, 99, 292, 16, ORANGE, Paint.Align.LEFT, true);
-        key(c, 127, "ОК", "Открыть карточку");
-        key(c, 159, "Удержать ОК", "Избранное");
-        brush.setColor(KEY);
-        c.drawRect(545, 182, 841, 183, brush);
-        label(c, "В плеере Oprawa", 545, 199, 292, 16, ORANGE, Paint.Align.LEFT, true);
-        key(c, 226, "ОК", "Открыть панель, выбрать");
-        key(c, 257, "←     →", "Выбор кнопки на панели");
-        key(c, 288, "←     →", "Без панели — перемотка");
-        key(c, 319, "↑ затем ← →", "Выбор времени на шкале");
-        key(c, 350, "ОК на шкале", "Применить перемотку");
-        key(c, 381, "↓", "К панели или скрыть её");
-        key(c, 412, "Назад", "Отмена, закрытие, выход");
-        key(c, 443, "Удержать ОК", "Статистика видео");
-        box(c, LEFT, 489, LEFT + 31, 515, 7, KEY);
-        label(c, "←", LEFT + 15.5f, 502, 29, 16, WHITE, Paint.Align.CENTER, true);
-        label(c, "Меню", LEFT + 40, 502, 54, 14, MUTED, Paint.Align.LEFT, true);
-        brush.setColor(KEY);
-        c.drawRect(140, 492, 141, 512, brush);
-        label(c, HINTS[selected], 157, 502, 704, 15, MUTED, Paint.Align.LEFT, false);
+        if (rail < .45f) {
+            c.save();
+            c.clipRect(525,80,861-slide,463);
+            box(c, 525, 80, 861, 463, 17, PANEL);
+            label(c, "В каталоге", 545, 99, 292, 16, ORANGE, Paint.Align.LEFT, true);
+            key(c, 127, "ОК", "Открыть карточку");
+            key(c, 159, "Удержать ОК", "Избранное");
+            brush.setColor(KEY);
+            c.drawRect(545, 182, 841, 183, brush);
+            label(c, "В плеере Oprawa", 545, 199, 292, 16, ORANGE, Paint.Align.LEFT, true);
+            key(c, 226, "ОК", "Открыть панель, выбрать");
+            key(c, 257, "←     →", "Выбор кнопки на панели");
+            key(c, 288, "←     →", "Без панели — перемотка");
+            key(c, 319, "↑ затем ← →", "Выбор времени на шкале");
+            key(c, 350, "ОК на шкале", "Применить перемотку");
+            key(c, 381, "↓", "К панели или скрыть её");
+            key(c, 412, "Назад", "Отмена, закрытие, выход");
+            key(c, 443, "Удержать ОК", "Статистика видео");
+            if(rail>0) box(c,525,80,861,463,0,(Math.round(255*rail/.45f)<<24)|(BG&0xffffff));
+            c.restore();
+        }
+        if(rail==0){
+            box(c, LEFT, 489, LEFT + 31, 515, 7, KEY);
+            label(c, "←", LEFT + 15.5f, 502, 29, 16, WHITE, Paint.Align.CENTER, true);
+            label(c, "Меню", LEFT + 40, 502, 54, 14, MUTED, Paint.Align.LEFT, true);
+            brush.setColor(KEY);
+            c.drawRect(140, 492, 141, 512, brush);
+            label(c, HINTS[selected], 157, 502, 704, 15, MUTED, Paint.Align.LEFT, false);
+        }
         c.restore();
+        if(rail>0)c.drawColor(RailMotion.dim(rail));
     }
 
     private int rowAt(MotionEvent e) {
+        if(rail>0)return -1;
         float x = (e.getX() - startX) / scale, y = (e.getY() - startY) / scale;
         if (x < LEFT || x > RIGHT) return -1;
         for (int i = 0; i < ROWS.length; i++) {

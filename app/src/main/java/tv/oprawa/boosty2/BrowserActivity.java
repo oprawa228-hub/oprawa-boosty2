@@ -79,7 +79,8 @@ public final class BrowserActivity extends Activity {
     private NativeCatalog feed;
     private final FeedClient reader=new FeedClient();
     private final NativeListing listing=new NativeListing();
-    private boolean direct,requesting,fallbackPending;
+    private boolean direct,requesting,fallbackPending,openingLive;
+    private final FeedClient liveReader=new FeedClient();
     private String queuedPath;
     private TextView notice, origin, metrics;
     private String observer,catalog;
@@ -162,6 +163,11 @@ public final class BrowserActivity extends Activity {
         origin=label("",15,Color.WHITE);origin.setBackgroundColor(0xff733715);origin.setVisibility(View.GONE);
         stage.addView(origin,MATCH_PARENT,dp(30));
         rail=new TvRail(this);rail.setListener(this::activate);
+        rail.setMotion(amount->{
+            feed.slide(amount);settings.slide(amount);saved.slide(amount);
+            if(web!=null&&page!=null&&page.section==SITE)
+                web.setTranslationX(menu?(RailMotion.COMPACT+RailMotion.shift(amount))*getResources().getDisplayMetrics().density:0);
+        });
         stage.addView(rail,new FrameLayout.LayoutParams(dp(265),MATCH_PARENT,Gravity.START));
         hud=new PlayerHud(this);stage.addView(hud,MATCH_PARENT,MATCH_PARENT);
         notice=label("",15,LIGHT);notice.setVisibility(View.GONE);notice.setBackground(chip(0xf21a1b20));
@@ -332,6 +338,7 @@ public final class BrowserActivity extends Activity {
     }
     /** The page can never draw or take focus in a native section, even during navigation. */
     private void webMode(boolean visible){
+        if(!visible||!menu)web.setTranslationX(0);
         web.setAlpha(visible?1f:0f);
         web.setFocusable(visible);
         web.setFocusableInTouchMode(visible);
@@ -362,7 +369,7 @@ public final class BrowserActivity extends Activity {
     }
     private void visit(Place next,boolean push){
         pickRequest++;generation++;
-        reader.cancel();requesting=false;fallbackPending=false;queuedPath=null;
+        stopLiveCheck();reader.cancel();requesting=false;fallbackPending=false;queuedPath=null;
         stage.removeCallbacks(readFeed);stage.removeCallbacks(focusItem);
         if(page!=null&&page!=next&&page==loaded&&mounted&&page.section!=SITE&&page.url!=null){
             page.index=feed.index();
@@ -433,8 +440,7 @@ public final class BrowserActivity extends Activity {
             if(result==null){
                 queuedPath=null;
                 if(cursor!=null&&mounted){
-                    feed.present(listing.getItems(),listing.getState());
-                    hint("Не удалось загрузить продолжение. Повторите попытку",2800);
+                    feed.present(listing.getItems(),"retry");
                 }else fallbackCatalog(here);
                 return;
             }
@@ -448,6 +454,7 @@ public final class BrowserActivity extends Activity {
             feed.present(listing.getItems(),listing.getState());
             page.index=feed.index();
             if(menu)feed.away(true);
+            else if(cursor==null&&here.section==AUTHOR)checkLive(false);
             String pending=queuedPath;queuedPath=null;
             if(pending!=null&&!menu&&inCatalog()&&feed.current()!=null&&pending.equals(feed.current().path))
                 catalogKey("23");
@@ -463,7 +470,50 @@ public final class BrowserActivity extends Activity {
         if(web==null)configure();
         webMode(false);web.loadUrl(here.url);
     }
+    // Only the visible author's page reads live status. Recheck access and sources on OK.
+    private final Runnable liveRefresh=()->checkLive(false);
+    private void stopLiveCheck(){
+        stage.removeCallbacks(liveRefresh);
+        liveReader.cancel();
+        if(openingLive)hideNotice.run();
+        openingLive=false;
+    }
+    private boolean authorVisible(){
+        return direct&&inCatalog()&&!menu&&page.section==AUTHOR&&playing==null;
+    }
+    private void checkLive(boolean launch){
+        if(!authorVisible()||openingLive)return;
+        stage.removeCallbacks(liveRefresh);
+        String path=pathFor(page);
+        if(path.isEmpty())return;
+        Place current=page;
+        openingLive=launch;
+        if(launch)hint("Подключаемся к эфиру…",10000);
+        liveReader.readLive(path,status->{
+            openingLive=false;
+            if(page!=current||!authorVisible())return;
+            if(launch)hideNotice.run();
+            if(status!=null)feed.setLive(status.getAvailable());
+            if(launch){
+                if(status==null)hint("Не удалось проверить эфир. Нажмите ОК для повтора",3200);
+                else if(!status.getAvailable())hint("Эфир больше недоступен",2600);
+                else if(feed.onLive()){
+                    String name=feed.authorLabel();
+                    Library.Entry author=new Library.Entry(path,"Прямой эфир",name.isEmpty()?path.substring(1):name,0,0);
+                    if(status.getSources().sources.isEmpty())openLiveSite(author);
+                    else startPlayer(author,0,1,status.getSources(),true);
+                    return;
+                }
+            }
+            stage.postDelayed(liveRefresh,60000);
+        });
+    }
+    private void openLiveSite(Library.Entry author){
+        visit(new Place(SITE,Destinations.fromInput("boosty.to"+author.path+"/streams/video_stream")),true);
+    }
+
     private void holdCatalog(){
+        stopLiveCheck();
         stage.removeCallbacks(readFeed);stage.removeCallbacks(focusItem);feed.suspendArt();
         if(web!=null&&!direct&&mounted&&!disposed)web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('sleep')",null);
     }
@@ -503,7 +553,7 @@ public final class BrowserActivity extends Activity {
         if(page.section==FAV||page.section==HISTORY)displayLibrary(saved.index());
     }
     private void setMenu(boolean show){
-        if(show)queuedPath=null;
+        if(show){queuedPath=null;stopLiveCheck();}
         if(show&&playing!=null&&video==null&&nativePlayer==null)cancelPick();
         hideNotice.run();menu=show;mouse=false;
         int active=page.section<=SETTINGS?page.section:HOME;
@@ -511,7 +561,7 @@ public final class BrowserActivity extends Activity {
         rail.setVisibility(show||active!=SITE?View.VISIBLE:View.GONE);
         rail.show(active,selected,show);
         if(show)pointer.stop();
-        else if(active==SITE)pointer.display();
+        else if(active==SITE){if(web!=null)web.setTranslationX(0);pointer.display();}
         if(page==loaded&&mounted)catalogKey(show?"'away'":"'here'");
     }
     private void activate(int item){
@@ -538,19 +588,29 @@ public final class BrowserActivity extends Activity {
         if(!mounted||page!=loaded||disposed)return;
         if("'away'".equals(key)||"'here'".equals(key)){
             feed.away(menu);
-            if(!menu)feed.resumeArt();
+            if(!menu){feed.resumeArt();if(authorVisible())checkLive(false);}
             if(direct||web==null)return;
             web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd("+key+")",null);
             scheduleRead(0);
             return;
         }
         if(!inCatalog()||menu||playing!=null)return;
+        if(direct&&feed.onLive()){if("23".equals(key))checkLive(true);return;}
         Library.Entry item=feed.current();
         if("'star'".equals(key)){star(item);return;}
         if(!"23".equals(key))return;
         page.index=feed.index();
         if(feed.canOpenSite()){website();return;}
-        if(direct&&requesting){queuedPath=item==null?null:item.path;return;}
+        if(direct&&requesting){
+            // A background page must not delay opening a card already on screen.
+            if(item==null||listing.getItems().isEmpty()){
+                queuedPath=item==null?null:item.path;
+                return;
+            }
+            reader.cancel();requesting=false;queuedPath=null;
+            feed.cancelPageWait();
+            feed.present(listing.getItems(),listing.getState());
+        }
         if(feed.more()){
             if(direct){if(listing.getNext()!=null)fetchPage(listing.getNext(),0);return;}
             web.evaluateJavascript(LOCAL+" && window.oprawaTv?.cmd('more')",v->scheduleRead(50));return;
@@ -559,6 +619,7 @@ public final class BrowserActivity extends Activity {
         if(page.section==SUBS){openEntry(item);return;}
         if(!feed.isVideo()){openSitePost(item);return;}
         Library.Entry old=historyEnabled()?library.get(item.path):null;
+        stopLiveCheck();
         playing=old!=null?old:item;
         pickVideo(playing,-1);
     }
@@ -646,7 +707,10 @@ public final class BrowserActivity extends Activity {
             webPlayback(item,request);
             return;
         }
-        final boolean track=part<=0;
+        startPlayer(item,part,count,choice,false);
+    }
+    private void startPlayer(Library.Entry item,int part,int count,PlaybackPolicy choice,boolean live){
+        final boolean track=!live&&part<=0;
         int start=track?resumeAt():0;
         if(track&&historyEnabled())library.remember(item);
         holdCatalog();
@@ -675,7 +739,8 @@ public final class BrowserActivity extends Activity {
                     if(web!=null){web.setVisibility(View.VISIBLE);webMode(false);}
                     rail.setVisibility(View.VISIBLE);immersive();
                     if(!background&&web!=null)web.onResume();
-                    if(website)openSitePost(item);
+                    if(website&&live)openLiveSite(item);
+                    else if(website)openSitePost(item);
                     else if(!background)catalogKey("'here'");
                 }
                 @Override public void save(int seconds,int length){
@@ -683,7 +748,7 @@ public final class BrowserActivity extends Activity {
                         library.remember(new Library.Entry(item.path,item.title,item.author,seconds,length));
                 }
                 @Override public void immersive(){BrowserActivity.this.immersive();}
-            });
+            },live);
         nativePlayer.open(start*1000L);
     }
     private void openSitePost(Library.Entry item){
@@ -896,7 +961,10 @@ public final class BrowserActivity extends Activity {
             if(key==KEYCODE_DPAD_LEFT)setMenu(true);
         }else if(e.getRepeatCount()%2==0){
             if(playing!=null)cancelPick();
+            if(openingLive){stopLiveCheck();stage.postDelayed(liveRefresh,60000);}
             if(!feed.move(key))setMenu(true);
+            if(!menu&&direct&&!requesting&&feed.nearEnd()&&listing.getNext()!=null)
+                fetchPage(listing.getNext(),0);
             page.index=feed.index();
             stage.removeCallbacks(focusItem);
             if(!menu&&!direct)stage.postDelayed(focusItem,65);
@@ -981,7 +1049,7 @@ public final class BrowserActivity extends Activity {
         showMetrics(false);if(web!=null)persistCookies();super.onPause();
     }
     @Override protected void onDestroy(){
-        reader.close();
+        stopLiveCheck();liveReader.close();reader.close();
         if(nativePlayer!=null){nativePlayer.close();nativePlayer=null;}
         if(localPlayer!=null&&localPlayer.visible())localPlayer.close();
         stage.removeCallbacks(readFeed);stage.removeCallbacks(focusItem);stage.removeCallbacks(bookmark);feed.close();

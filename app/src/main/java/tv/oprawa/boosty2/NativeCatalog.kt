@@ -38,7 +38,8 @@ internal class NativeCatalog(context: Context) : View(context) {
         var featured: StaticLayout? = null
     }
 
-    private val art = Artwork { postInvalidateOnAnimation() }
+    private var artPaused = false
+    private val art = Artwork { if (!artPaused && !away) postInvalidateOnAnimation() }
     private val focus = CatalogFocus()
     // Author pages often omit the per-post avatar already shown in subscriptions.
     private val avatars = android.util.LruCache<String,String>(120)
@@ -48,6 +49,25 @@ internal class NativeCatalog(context: Context) : View(context) {
     private var state = "loading"
     private var direct = false
     private var away = false
+    private var rail = 0f
+    private var live = false
+    private var liveFocus = false
+    private val shelfShade = LinearGradient(848f,0f,960f,0f,Color.TRANSPARENT,BG,Shader.TileMode.CLAMP)
+    private val shift get() = RailMotion.shift(rail) * resources.displayMetrics.density / scale
+
+    fun slide(amount: Float) {
+        if (rail == amount) return
+        rail = amount
+        if (visibility == VISIBLE) invalidate()
+    }
+    fun setLive(available: Boolean) {
+        if (section != AUTHOR || live == available) return
+        live = available
+        if (!live) liveFocus = false
+        repaint()
+    }
+    fun onLive() = live && liveFocus && section == AUTHOR
+    fun authorLabel(): String = cards.firstOrNull()?.entry?.author.orEmpty()
     private var scroll = 0f
     private var scale = 1f
     private var left = 0f
@@ -79,15 +99,16 @@ internal class NativeCatalog(context: Context) : View(context) {
     private var time = ""
     private val updateTime = object : Runnable {
         override fun run() {
-            if (!isShown) return
+            if (!isShown || artPaused) return
             time = clock.format(Date())
             invalidate()
             postDelayed(this, 60000 - System.currentTimeMillis() % 60000)
         }
     }
     private val hero get() = focus.hero
-    private val hasFooter get() = cards.isNotEmpty() && state != "end" && section != POST &&
-        (direct || section != SUBS)
+    private val hasFooter get() = cards.isNotEmpty() && section != POST &&
+        (if (direct) state == "retry" else state != "end" && section != SUBS)
+    private val autoPage get() = direct && section != POST && (state == "ready" || state == "more")
     private val first get() = if (hero) 1 else 0
     private val person get() = section == SUBS
     private val step get() = if (person) 211f else 222f
@@ -109,21 +130,33 @@ internal class NativeCatalog(context: Context) : View(context) {
     fun portrait(): Bitmap? = cards.getOrNull(index())?.avatar?.takeIf { it.isNotBlank() }?.let { art.get(it,true) }
     fun isVideo() = cards.getOrNull(index())?.video == true
     fun canOpenSite() = cards.isEmpty() && (slow || state == "login" || state == "empty")
-    fun more() = (direct && state == "continue") || (focus.more && state != "more")
+    fun more() = (direct && (state == "continue" || (state == "retry" && cards.isEmpty()))) ||
+        (focus.more && state != "more")
+    fun nearEnd() = !liveFocus && autoPage && state == "ready" && !away && !artPaused && focus.nearEnd()
+    fun cancelPageWait() = focus.cancelWait()
     fun pending() = state == "loading" || state == "more"
     fun away(value: Boolean) {
         away = value
+        if (value) focus.cancelWait()
         importantForAccessibility = if (value) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else IMPORTANT_FOR_ACCESSIBILITY_YES
         invalidate()
     }
-    fun suspendArt() { art.pause(); removeCallbacks(updateTime); importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
+    fun suspendArt() {
+        artPaused = true
+        focus.cancelWait()
+        art.pause()
+        removeCallbacks(updateTime)
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
     fun resumeArt() {
+        artPaused = false
         if (!away) importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         art.resume()
         removeCallbacks(updateTime)
         updateTime.run()
     }
     fun close() {
+        artPaused = true
         covers.evictAll()
         avatars.evictAll()
         removeCallbacks(delayed)
@@ -157,6 +190,8 @@ internal class NativeCatalog(context: Context) : View(context) {
 
     fun begin(id: Int, requested: Int) {
         section = id
+        live = false
+        liveFocus = false
         direct = false
         cards = emptyList()
         focus.reset(id, requested)
@@ -190,7 +225,7 @@ internal class NativeCatalog(context: Context) : View(context) {
 
     /** FeedParser already checked artwork addresses. Never retain FeedItem or its playback choices. */
     fun present(items: List<FeedItem>, status: String) {
-        if (status !in states && status != "continue") return
+        if (status !in states && status != "continue" && status != "retry") return
         updateCards(status, 0, true) { fresh ->
             for (i in 0 until min(MAX_ROWS, items.size)) {
                 val item = items[i]
@@ -257,12 +292,29 @@ internal class NativeCatalog(context: Context) : View(context) {
         cards = order.mapNotNull { fresh[it] ?: previous[it] }
         if (cards.isEmpty() && state == "ready") state = "empty"
         if (state != "loading") { slow = false; removeCallbacks(delayed) }
+        val retrying = direct && state == "more" && focus.more
         focus.submit(order, hasFooter)
+        if (retrying) focus.move(android.view.KeyEvent.KEYCODE_DPAD_DOWN, true)
+        if (direct && !autoPage) focus.cancelWait()
         repaint()
     }
     fun move(key: Int): Boolean {
-        if (!focus.move(key)) return false
-        repaint()
+        if (liveFocus) {
+            when (key) {
+                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> return false
+                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> { liveFocus = false; repaint() }
+            }
+            return true
+        }
+        if (live && key == android.view.KeyEvent.KEYCODE_DPAD_UP && focus.row <= 0) {
+            liveFocus = true
+            focus.cancelWait()
+            repaint()
+            return true
+        }
+        val old = focus.index
+        if (!focus.move(key, autoPage)) return false
+        if (old != focus.index) repaint()
         return true
     }
     private fun repaint() {
@@ -277,6 +329,7 @@ internal class NativeCatalog(context: Context) : View(context) {
             else -> scroll
         }.coerceIn(0f,maxScroll)
         contentDescription = when {
+            onLive() -> "Смотреть эфир"
             cards.isEmpty() -> if (state == "loading") "Загружаем публикации…" else emptyAction()
             focus.more -> footerText()
             person -> "Автор"
@@ -285,9 +338,14 @@ internal class NativeCatalog(context: Context) : View(context) {
         }
         invalidate()
     }
-    private fun footerText() = if (state == "more") "Загружаем…" else "Загрузить ещё"
+    private fun footerText() = when (state) {
+        "retry" -> "Повторить загрузку"
+        "more" -> "Загружаем…"
+        else -> "Загрузить ещё"
+    }
     private fun emptyAction() = when(state) {
-        "continue" -> "Загрузить ещё"
+        "continue" -> "Искать дальше"
+        "retry" -> "Повторить"
         "login" -> "Войти на сайте"
         "error" -> "Повторить"
         "end" -> "Нет доступных публикаций"
@@ -375,9 +433,9 @@ internal class NativeCatalog(context: Context) : View(context) {
     private fun featured(c: Canvas,item: Card) {
         val h = heroHeight
         val focused = index() == 0 && !away
-        clip(c,L,67f,838f,h,16f)
+        clip(c,L,67f,838f-shift,h,16f)
         box(c,L,67f,838f,h,0f,PANEL)
-        cover(c,item,398f,67f,534f,h)
+        cover(c,item,398f-shift,67f,534f,h)
         p.shader = heroShade
         p.color = Color.WHITE
         c.drawRect(L,67f,932f,67f+h,p)
@@ -395,7 +453,7 @@ internal class NativeCatalog(context: Context) : View(context) {
         if(item.video) play(c,139f,by+18,fg)
         label(c,if(item.video) "Смотреть" else "Открыть запись",if(item.video) 154f else 139f,by+23.5f,15f,fg,155f,true)
         c.restore()
-        if(focused) ring(c,L,67f,838f,h,16f)
+        if(focused) ring(c,L,67f,838f-shift,h,16f)
     }
     private fun tile(c: Canvas,item: Card,x: Float,y: Float,focused: Boolean) {
         val w = cardWidth
@@ -438,8 +496,16 @@ internal class NativeCatalog(context: Context) : View(context) {
             POST -> "Запись"
             else -> "Главная"
         }
-        label(c,name,238f,36f,17f,WHITE,530f)
-        label(c,time,907f,36f,17f,WHITE,60f,false,true)
+        label(c,name,238f,36f,17f,WHITE,min(530f,(if(live) 465f else 612f)-shift))
+        if (live) {
+            val marked = liveFocus && !away
+            val x = 723f-shift
+            box(c,x,13f,118f,34f,17f,if(marked) WHITE else 0xffc72b3d.toInt())
+            p.color = if (marked) 0xffc72b3d.toInt() else WHITE
+            c.drawCircle(x+19f,30f,4f,p)
+            label(c,"В эфире",x+32f,35.5f,15f,if(marked) BG else WHITE,79f,true)
+        }
+        label(c,time,907f-shift,36f,17f,WHITE,60f,false,true)
     }
     private fun skeleton(c: Canvas) {
         if(section==HOME || section==POST) {
@@ -459,10 +525,10 @@ internal class NativeCatalog(context: Context) : View(context) {
     }
     private fun empty(c: Canvas) {
         if(state=="loading" && !slow) { skeleton(c);return }
-        box(c,L,67f,838f,433f,17f,PANEL)
+        box(c,L,67f,838f-shift,433f,17f,PANEL)
         val (heading,explanation) = when(state) {
             "login" -> "Войдите в Boosty" to "После входа здесь появятся публикации ваших авторов."
-            "error" -> "Не удалось загрузить страницу" to "Проверьте подключение и повторите попытку."
+            "error", "retry" -> "Не удалось загрузить страницу" to "Проверьте подключение и повторите попытку."
             "loading" -> "Загрузка занимает больше времени" to "Можно подождать или открыть страницу в Boosty."
             "continue" -> "Пока нет подходящих записей" to "Нажмите ОК, чтобы посмотреть следующие публикации."
             "end" -> emptyAction() to "Выберите другой раздел в меню слева."
@@ -475,6 +541,7 @@ internal class NativeCatalog(context: Context) : View(context) {
             box(c,130f,313f,186f,42f,21f,WHITE)
             label(c,emptyAction(),223f,340f,16f,BG,175f,true,true)
         }
+        if(shift>28f) return
         clip(c,715f,197f,157f,157f,38f)
         bitmap(c,brand,715f,197f,157f,157f)
         c.restore()
@@ -483,13 +550,19 @@ internal class NativeCatalog(context: Context) : View(context) {
         val c = canvas
         c.save()
         c.translate(left,top);c.scale(scale,scale)
+        val dx = shift
+        c.save()
+        c.translate(dx,0f)
         header(c)
         if(cards.isEmpty()) empty(c)
         else {
             c.save()
             c.clipRect(67f,56f,960f,540f)
             c.translate(0f,-scroll)
-            if(hero && scroll<heroHeight+20f) featured(c,cards.first())
+            val showHero = hero && scroll < heroHeight + 20f
+            var firstVisible = if (showHero) 0 else -1
+            var lastVisible = firstVisible
+            if (showHero) featured(c,cards.first())
             if(cards.size>first || hasFooter) {
                 val name = when(section){
                     HOME -> "В ленте"
@@ -498,28 +571,48 @@ internal class NativeCatalog(context: Context) : View(context) {
                     else -> "Публикации"
                 }
                 label(c,name,L,gridY-16,20f,WHITE,600f,true)
-                label(c,""+cards.size,908f,gridY-16,15f,MUTED,50f,false,true)
+                label(c,""+cards.size,908f-dx,gridY-16,15f,MUTED,50f,false,true)
             }
             for(i in first until cards.size) {
                 val n = i-first
                 val y = gridY+n/focus.columns*step
                 if(y>scroll+546f) break
                 if(y+step<scroll+56f) continue
-                tile(c,cards[i],L+n%focus.columns*stride,y,i==index() && !away)
+                if (firstVisible < 0) firstVisible = i
+                lastVisible = i
+                tile(c,cards[i],L+n%focus.columns*stride,y,i==index() && !away && !liveFocus)
             }
             if(hasFooter && footerY < scroll+540f) {
                 val marked = focus.more && !away
-                box(c,L,footerY,838f,49f,12f,if(marked) WHITE else PANEL)
-                label(c,footerText(),513f,footerY+30,16f,if(marked) BG else WHITE,600f,true,true)
+                box(c,L,footerY,838f-dx,49f,12f,if(marked) WHITE else PANEL)
+                label(c,footerText(),513f-dx/2,footerY+30,16f,if(marked) BG else WHITE,600f,true,true)
             }
             c.restore()
+            // The same bounded Artwork queue receives visible requests first. Never prefetch media.
+            if (!artPaused && !away && isShown) {
+                for (i in focus.prefetch(firstVisible, lastVisible)) {
+                    val card = cards[i]
+                    if (person || card.cover.isEmpty()) art.get(card.avatar, true)
+                    else art.get(card.cover)
+                }
+            }
         }
         c.restore()
-        if(away)c.drawColor(0x7307090b)
+        if (rail > 0) {
+            val fadeTop = if (hero) max(56f, gridY-scroll-6f) else 56f
+            p.shader = shelfShade
+            p.alpha = (255f*rail).roundToInt()
+            c.drawRect(848f,fadeTop,960f,540f,p)
+            p.shader = null
+            p.alpha = 255
+            c.drawColor(RailMotion.dim(rail))
+        }
+        c.restore()
     }
     private fun hit(x: Float,y: Float): Int {
-        val u = (x-left)/scale-L
+        val u = (x-left)/scale-L-shift
         val v = (y-top)/scale
+        if (live && (x-left)/scale in 723f..841f && v in 13f..47f) return LIVE_BUTTON
         if(u !in 0f..838f || v<56) return -1
         val cy = v+scroll
         if(cards.isEmpty()) return if (state != "end" && v in 310f..358f && u in 35f..230f) 0 else -1
@@ -534,7 +627,8 @@ internal class NativeCatalog(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> touched=hit(event.x,event.y)
             MotionEvent.ACTION_UP -> {
                 if(touched>=0 && hit(event.x,event.y)==touched) {
-                    focus.select(touched)
+                    liveFocus = live && touched == LIVE_BUTTON
+                    if (!liveFocus) focus.select(touched)
                     repaint()
                     performClick()
                 }
@@ -550,6 +644,7 @@ internal class NativeCatalog(context: Context) : View(context) {
         return true
     }
     private companion object {
+        const val LIVE_BUTTON=121
         const val MAX_ROWS=120
         const val HOME=1
         const val SUBS=2

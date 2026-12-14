@@ -17,6 +17,14 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Read-only endpoints. No caller-supplied host, redirects, web headers or persistent response cache. */
 internal object FeedRoutes {
+    fun live(path: String): HttpUrl? {
+        if (path.length !in 2..161 || path.indexOf('/', 1) >= 0 ||
+            Library.Entry(path, "", "", 0, 0).path != path) return null
+        return HttpUrl.Builder().scheme("https").host("api.boosty.to")
+            .addPathSegments("v1/blog").addPathSegment(path.substring(1))
+            .addPathSegment("video_stream").build()
+    }
+
     fun url(section: Int, path: String, cursor: String?): HttpUrl? {
         val b = HttpUrl.Builder().scheme("https").host("api.boosty.to").addPathSegment("v1")
         if (cursor != null && (cursor.isBlank() || cursor.length > 2048 || cursor.any { it.isISOControl() })) return null
@@ -51,6 +59,7 @@ internal object FeedRoutes {
 /** Every call is scoped to the current sign-in in this app's own Boosty cookie jar. */
 internal class FeedClient {
     fun interface Receiver { fun accept(page: FeedPage?) }
+    fun interface LiveReceiver { fun accept(status: LiveStatus?) }
     private val handler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
     private val active = AtomicReference<Call?>()
@@ -67,19 +76,32 @@ internal class FeedClient {
     fun close() { cancel(); executor.shutdownNow() }
 
     fun read(section: Int, path: String, cursor: String?, receiver: Receiver) {
+        enqueue({ FeedRoutes.url(section,path,cursor) }, LIMIT, receiver::accept) { code, body ->
+            if (code == 204) null else FeedParser.parse(body,section,path)
+        }
+    }
+
+    fun readLive(path: String, receiver: LiveReceiver) {
+        enqueue({ FeedRoutes.live(path) }, LiveStatus.LIMIT.toLong(), receiver::accept) { code, body ->
+            LiveStatus.parse(path,code,body)
+        }
+    }
+
+    private fun <T> enqueue(endpoint: () -> HttpUrl?, limit: Long, receive: (T?) -> Unit,
+                            decode: (Int, String) -> T?) {
         cancel()
         val seq = version
         executor.execute {
             if (seq != version) return@execute
-            val page = try {
-                request(section,path,cursor,seq)
+            val result = try {
+                endpoint()?.let { request(it,limit,seq,decode) }
             } catch (_: IOException) { null } catch (_: RuntimeException) { null }
-            if (seq == version) handler.post { if (seq == version) receiver.accept(page) }
+            if (seq == version) handler.post { if (seq == version) receive(result) }
         }
     }
 
-    private fun request(section: Int, path: String, cursor: String?, seq: Long): FeedPage? {
-        val endpoint = FeedRoutes.url(section,path,cursor) ?: return null
+    private fun <T> request(endpoint: HttpUrl, limit: Long, seq: Long,
+                            decode: (Int, String) -> T?): T? {
         val jar = CookieManager.getInstance()
         val access = currentAccess(jar) ?: return null
         val req = Request.Builder().url(endpoint)
@@ -92,11 +114,16 @@ internal class FeedClient {
             if (version != seq) return null
             call.execute().use { response ->
                 if (!response.isSuccessful) return null
-                val body = response.body ?: return null
-                if (body.contentType()?.subtype != "json" || body.contentLength() > LIMIT ||
-                    body.source().request(LIMIT + 1)) return null
+                val json = if (response.code == 204) "" else {
+                    val body = response.body ?: return null
+                    if (body.contentType()?.subtype != "json" || body.contentLength() > limit ||
+                        body.source().request(limit + 1)) return null
+                    body.string()
+                }
+                if (version != seq) return null
+                val result = decode(response.code,json)
                 if (version != seq || currentAccess(jar) != access) return null
-                return FeedParser.parse(body.string(),section,path)
+                return result
             }
         } finally { active.compareAndSet(call,null) }
     }

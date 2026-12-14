@@ -56,6 +56,7 @@ final class NativePlayer implements Player.Listener {
     private final Host host;
     private final SharedPreferences prefs;
     private final PlaybackPolicy options;
+    private final boolean live;
     private final FrameLayout parent, layer;
     private final NativeHud hud;
     private final SurfaceView picture;
@@ -65,7 +66,7 @@ final class NativePlayer implements Player.Listener {
     private long heldSince,positionBeforeError,lastSave,healthySince;
     private final DropWindow drops=new DropWindow();
     private final TreeSet<Integer> knownHeights=new TreeSet<>();
-    private final PlayerControls controls=new PlayerControls();
+    private final PlayerControls controls;
     private boolean night,starred,lastShown;
     private int lastState=-1,lastHeight=-1,lastQuality=-1;
     private boolean closed,pausedByApp,metrics,firstFrame,held,pressed,retried,loaded,failed,playOnRetry;
@@ -88,7 +89,14 @@ final class NativePlayer implements Player.Listener {
 
     NativePlayer(Activity a, FrameLayout container, SharedPreferences prefs, PlaybackPolicy options,
                  String title, String author, android.graphics.Bitmap avatar, String ua, Host callback) {
+        this(a,container,prefs,options,title,author,avatar,ua,callback,false);
+    }
+
+    NativePlayer(Activity a, FrameLayout container, SharedPreferences prefs, PlaybackPolicy options,
+                 String title, String author, android.graphics.Bitmap avatar, String ua, Host callback, boolean live) {
         this.activity=a;this.prefs=prefs;this.options=options;host=callback;parent=container;
+        this.live=live;
+        controls=new PlayerControls(live);
         Log.setLogLevel(Log.LOG_LEVEL_OFF);
         layer=new FrameLayout(a);
         layer.setBackgroundColor(Color.BLACK);
@@ -96,7 +104,7 @@ final class NativePlayer implements Player.Listener {
         layer.addView(picture,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
         hud=new NativeHud(a);
         hud.title(title,author,avatar);
-        starred=host.favorite();
+        starred=!live&&host.favorite();
         layer.getViewTreeObserver().addOnWindowFocusChangeListener(focused->{
             if(!focused){
                 stopRepeat();pressed=false;ui.removeCallbacks(longClick);
@@ -118,7 +126,7 @@ final class NativePlayer implements Player.Listener {
                 .setHandleAudioBecomingNoisy(true).build();
         player.setVideoSurfaceView(picture);
         player.addListener(this);
-        quality=prefs.getInt("nativeHeight",AUTO);
+        quality=live?AUTO:prefs.getInt("nativeHeight",AUTO);
         if(quality<0||(!options.sources.containsKey(quality)&&!options.adaptive()))quality=AUTO;
     }
 
@@ -135,12 +143,14 @@ final class NativePlayer implements Player.Listener {
         ++loadId;
         source=next;failed=false;firstFrame=false;loaded=false;playOnRetry=play;
         drops.reset();healthySince=0;observedHeight=0;
-        positionBeforeError=Math.max(0,time);
-        if(source==0){failure();return;}
+        positionBeforeError=live?0:Math.max(0,time);
+        if(source==0||(live&&source!=HLS&&source!=DASH)){failure();return;}
         applyLimit();
         String mime=source==HLS?MimeTypes.APPLICATION_M3U8:source==DASH?MimeTypes.APPLICATION_MPD:MimeTypes.VIDEO_MP4;
         MediaItem media=new MediaItem.Builder().setUri(options.sources.get(source)).setMimeType(mime).build();
-        player.setMediaItem(media,positionBeforeError);
+        // The manifest owns the live edge. Position 0 would start at the oldest DVR segment.
+        if(live)player.setMediaItem(media);
+        else player.setMediaItem(media,positionBeforeError);
         player.setPlayWhenReady(play&&!pausedByApp);
         player.prepare();
         reveal();
@@ -185,6 +195,7 @@ final class NativePlayer implements Player.Listener {
     }
     @Override public void onPlaybackStateChanged(int state){
         if(closed)return;
+        if(live&&state==Player.STATE_ENDED){failure();return;}
         if(state==Player.STATE_READY)loaded=true;
         if(state==Player.STATE_BUFFERING&&loaded&&player.getPlayWhenReady()&&!userSeek)waits++;
         if(state==Player.STATE_READY)userSeek=false;
@@ -195,22 +206,29 @@ final class NativePlayer implements Player.Listener {
 
     @Override public void onPlayerError(PlaybackException error){
         if(closed)return;
-        long pos=Math.max(0,player.getCurrentPosition());
-        if(pos>0)positionBeforeError=pos;
+        if(!live){
+            long pos=Math.max(0,player.getCurrentPosition());
+            if(pos>0)positionBeforeError=pos;
+        }
         playOnRetry=!pausedByApp&&(controls.seeking()?controls.resumePlayback():player.getPlayWhenReady());
         if(retried||pausedByApp){failure();return;}
-        int other=options.retry(quality,source,observedHeight);
+        int other=live?retryLiveSource():options.retry(quality,source,observedHeight);
         int failedLoad=loadId;
         retried=true;
         ui.post(()->{if(!closed&&failedLoad==loadId)load(other,positionBeforeError,playOnRetry);});
+    }
+    private int retryLiveSource(){
+        int other=options.choose(AUTO,source);
+        return other==HLS||other==DASH?other:source;
     }
     private void failure(){
         discardSeek();failed=true;
         layer.setKeepScreenOn(false);
         if(dialog!=null){dialog.dismiss();dialog=null;}
         if(pausedByApp||closed)return;
-        menu("Видео не запустилось",java.util.Arrays.asList("Повторить","Открыть на сайте Boosty","К каталогу"),-1,i->{
-            if(i==0){retried=false;load(options.choose(quality,0),positionBeforeError,playOnRetry);}
+        String title=live?(player.getPlaybackState()==Player.STATE_ENDED?"Эфир завершён":"Эфир недоступен"):"Видео не запустилось";
+        menu(title,java.util.Arrays.asList(live?"Подключиться снова":"Повторить","Открыть на сайте Boosty","К каталогу"),-1,i->{
+            if(i==0){retried=false;load(options.choose(quality,0),positionBeforeError,live||playOnRetry);}
             else leave(i==1);
         });
     }
@@ -221,11 +239,11 @@ final class NativePlayer implements Player.Listener {
 
     private String focusedLabel(){
         return switch(controls.focus()){
-            case PLAY -> player.getPlayWhenReady()?"Пауза":"Смотреть";
+            case PLAY -> player.getPlayWhenReady()?"Пауза":live?"Вернуться в эфир":"Смотреть";
             case QUALITY -> "Качество видео";
             case SPEED -> "Скорость воспроизведения";
             case SETTINGS -> "Параметры просмотра";
-            case INFO -> metrics?"Скрыть статистику":"Статистика видео";
+            case INFO -> metrics?"Скрыть статистику":live?"Статистика эфира":"Статистика видео";
             case AUTHOR -> "Открыть автора";
             case NIGHT -> night?"Выключить ночной режим":"Ночной режим";
             case FAVORITE -> starred?"Убрать из избранного":"В избранное";
@@ -242,7 +260,8 @@ final class NativePlayer implements Player.Listener {
         hud.controls(shown,night);
         hud.buffering(free&&buffering&&!seeking);
         if(shown){
-            hud.update(player.getCurrentPosition(),player.getDuration(),player.getBufferedPosition(),
+            if(live)hud.updateLive(player.getPlayWhenReady(),controls,metrics);
+            else hud.update(player.getCurrentPosition(),player.getDuration(),player.getBufferedPosition(),
                     player.getPlayWhenReady(),qualityLabel(quality),player.getPlaybackParameters().speed,
                     controls,starred,metrics);
         }
@@ -253,8 +272,8 @@ final class NativePlayer implements Player.Listener {
         lastState=state;lastHeight=height;lastQuality=quality;lastShown=shown||metrics;
         String badge=quality==AUTO?"Авто":"Выбрано "+quality+"p";
         if(height>0)badge=(quality==AUTO?"Авто   ·   ":"")+height+"p";
-        if(player.getPlaybackParameters().speed!=1f)badge+="   "+player.getPlaybackParameters().speed+"×";
-        String info="Media3 · "+(failed?"Ошибка":seeking?"Перемотка":buffering?"Загрузка":player.isPlaying()?"Просмотр":"Пауза")+" · "+badge;
+        if(!live&&player.getPlaybackParameters().speed!=1f)badge+="   "+player.getPlaybackParameters().speed+"×";
+        String info="Media3 · "+(failed?"Ошибка":seeking?"Перемотка":buffering?"Загрузка":player.isPlaying()?(live?"В эфире":"Просмотр"):"Пауза")+" · "+badge;
         if(shown)info+=seeking?"\nШкала   "+controls.target()/1000+" с":"\nФокус   "+focusedLabel();
         if(metrics&&free&&!seeking)info+="\n"+diagnostics();
         else hud.stats("");
@@ -273,8 +292,13 @@ final class NativePlayer implements Player.Listener {
             int d=counters.droppedBufferCount,n=counters.renderedOutputBufferCount+d;
             frames="Пропуски   "+d+" / "+n+"   ·   "+String.format(Locale.ROOT,"%.1f",d*100.0/Math.max(1,n))+"%";
         }
+        String timing;
+        if(live){
+            long delay=player.getCurrentLiveOffset();
+            timing=delay>=0?"Задержка эфира   "+delay/1000+" с":"Прямой эфир";
+        }else timing="Позиция   "+player.getCurrentPosition()/1000+" с";
         String report=label+"\n"+format+"\nЗапас   "+player.getTotalBufferedDuration()/1000+" с   ·   Ожидания   "+waits+
-                "\n"+frames+"\nПозиция   "+player.getCurrentPosition()/1000+" с";
+                "\n"+frames+"\n"+timing;
         hud.stats(report);
         return report;
     }
@@ -282,10 +306,12 @@ final class NativePlayer implements Player.Listener {
         if(closed||pausedByApp)return;
         long now=SystemClock.elapsedRealtime();
         if(player.isPlaying()){
-            if(firstFrame)positionBeforeError=Math.max(0,player.getCurrentPosition());
-            if(now-lastSave>=15000){lastSave=now;save();}
+            if(!live){
+                if(firstFrame)positionBeforeError=Math.max(0,player.getCurrentPosition());
+                if(now-lastSave>=15000){lastSave=now;save();}
+            }
             if(healthySince>0&&now-healthySince>=30000)retried=false;
-            checkDrops(now);
+            if(!live)checkDrops(now);
         }
         render();
         ui.postDelayed(tick,controls.visible()&&dialog==null&&player.isPlaying()?350:1000);
@@ -323,7 +349,7 @@ final class NativePlayer implements Player.Listener {
     }
 
     private void save(){
-        if(closed||!firstFrame||!loaded||player.getDuration()<=0)return;
+        if(live||closed||!firstFrame||!loaded||player.getDuration()<=0)return;
         long pos=player.getCurrentPosition();
         if(pos>=1000)host.save((int)(pos/1000),(int)(player.getDuration()/1000));
     }
@@ -343,7 +369,7 @@ final class NativePlayer implements Player.Listener {
     }
     private boolean beginSeek(){
         if(controls.seeking())return true;
-        if(!player.isCurrentMediaItemSeekable()||
+        if(live||!player.isCurrentMediaItemSeekable()||
                 !controls.begin(player.getCurrentPosition(),player.getDuration(),player.getPlayWhenReady())){
             reveal();return false;
         }
@@ -371,6 +397,7 @@ final class NativePlayer implements Player.Listener {
         ui.postDelayed(repeat,175);
     }
     private void seek(long to){
+        if(live)return;
         userSeek=true;drops.reset();positionBeforeError=Math.max(0,to);
         player.seekTo(to);
         if(player.getPlaybackState()==Player.STATE_READY)userSeek=false;
@@ -388,7 +415,10 @@ final class NativePlayer implements Player.Listener {
         if(failed){failure();return;}
         controls.show(SystemClock.elapsedRealtime());
         if(active){
-            if(player.getPlaybackState()==Player.STATE_ENDED)seek(0);
+            if(live){
+                // Pauses, including background pauses, may outlast the sliding playlist.
+                if(!player.getPlayWhenReady())player.seekToDefaultPosition();
+            }else if(player.getPlaybackState()==Player.STATE_ENDED)seek(0);
             player.play();
         }else player.pause();
         render();
@@ -437,6 +467,13 @@ final class NativePlayer implements Player.Listener {
         });
     }
     private void settings(){
+        if(live){
+            menu("Прямой эфир",java.util.Arrays.asList(metrics?"Скрыть статистику":"Статистика эфира",
+                    "Открыть на сайте Boosty","К каталогу"),-1,i->{
+                if(i==0)toggleStats();else leave(i==1);
+            });
+            return;
+        }
         List<String> items=java.util.Arrays.asList("Качество видео","Скорость воспроизведения",
             "Смотреть с начала",metrics?"Скрыть статистику":"Статистика видео","Открыть на сайте Boosty");
         menu("Параметры просмотра",items,-1,i->{
@@ -493,7 +530,7 @@ final class NativePlayer implements Player.Listener {
                 if(initial){finishSeek(false,false);settings();}
                 return true;
             case KEYCODE_MEDIA_FAST_FORWARD:case KEYCODE_MEDIA_REWIND:
-                if(initial&&player.isCurrentMediaItemSeekable()&&player.getDuration()>1000){
+                if(initial&&!live&&player.isCurrentMediaItemSeekable()&&player.getDuration()>1000){
                     finishSeek(false,false);
                     seek(target(player.getCurrentPosition(),player.getDuration(),k==KEYCODE_MEDIA_REWIND?-1:1,0));
                     reveal();

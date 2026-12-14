@@ -9,6 +9,9 @@ internal class CatalogFocus {
     private var returnPath: String? = null
     private var selected = 0
     private var restoring = false
+    private var waitingPath: String? = null
+    private var advancing = false
+    private var upwards = false
 
     class Anchor internal constructor(
         internal val index: Int, internal val requested: Int?, internal val returnPath: String?
@@ -27,7 +30,30 @@ internal class CatalogFocus {
         else -> (selected - firstTile) / columns
     }
 
+    fun nearEnd() = advancing && !more && paths.isNotEmpty() &&
+        (row >= gridRows - 2 || waitingPath != null)
+
+    fun cancelWait() {
+        advancing = false
+        waitingPath = null
+    }
+
+    /** At most one row, beyond the cards already requested for the viewport. */
+    fun prefetch(firstVisible: Int, lastVisible: Int): IntRange {
+        if (firstVisible !in paths.indices || lastVisible !in firstVisible..paths.lastIndex) return IntRange.EMPTY
+        val start = if (upwards) {
+            if (firstVisible == 0) return IntRange.EMPTY
+            if (hero && firstVisible == 1) return 0..0
+            firstTile + ((firstVisible - firstTile) / columns - 1) * columns
+        } else if (hero && lastVisible == 0) 1
+        else firstTile + ((lastVisible - firstTile) / columns + 1) * columns
+        if (start !in paths.indices) return IntRange.EMPTY
+        return start until minOf(start + columns, paths.size)
+    }
+
     fun reset(section: Int, index: Int) {
+        cancelWait()
+        upwards = false
         this.section = section
         paths = emptyList()
         hasMore = false
@@ -40,6 +66,8 @@ internal class CatalogFocus {
     fun capture() = Anchor(selected, requested, returnPath)
 
     fun restore(anchor: Anchor, paths: List<String>, hasMore: Boolean) {
+        cancelWait()
+        upwards = false
         this.paths = paths.toList()
         this.hasMore = hasMore
         selected = anchor.index.coerceIn(0, if (hasMore) paths.size else paths.lastIndex.coerceAtLeast(0))
@@ -56,6 +84,15 @@ internal class CatalogFocus {
     fun refreshOrder(incoming: List<String>, status: String, limit: Int = 120): List<String> {
         val loading = status == "loading" || status == "more"
         if (loading && paths.isNotEmpty()) return paths
+        if (status == "retry") {
+            if (waitingPath != null) {
+                returnPath = waitingPath
+                selected = paths.size
+                hasMore = true
+            }
+            cancelWait()
+            return paths.ifEmpty { incoming }
+        }
         if (restoring && status == "ready" && incoming.isNotEmpty() && incoming.size < paths.size) {
             val boundary = incoming.asReversed().firstNotNullOfOrNull { path ->
                 paths.indexOf(path).takeIf { it >= 0 }
@@ -99,6 +136,22 @@ internal class CatalogFocus {
                 ?: selected.coerceAtMost(paths.lastIndex)
         }
         if (!more) returnPath = null
+        val pending = waitingPath
+        if (pending != null) {
+            if (paths.getOrNull(selected) != pending) cancelWait()
+            else if (paths.size > previous.size && selected < paths.lastIndex) {
+                // Perform exactly one downward move, preserving the original column.
+                // If only the last partial row filled up, choose its first new card.
+                val nextNew = ((selected + 1)..paths.lastIndex).firstOrNull { paths[it] !in previous }
+                    ?: return
+                val destination = when {
+                    row < 0 -> firstTile
+                    row + 1 < gridRows -> minOf(paths.lastIndex, selected + columns)
+                    else -> nextNew
+                }
+                select(destination)
+            }
+        }
     }
 
     /** The footer spans all columns. Up goes back to the card used to enter it. */
@@ -109,6 +162,7 @@ internal class CatalogFocus {
     }
 
     fun select(index: Int) {
+        waitingPath = null
         requested = null
         val last = if (hasMore) paths.size else paths.lastIndex.coerceAtLeast(0)
         val next = index.coerceIn(0, last)
@@ -118,8 +172,11 @@ internal class CatalogFocus {
     }
 
     /** Only the left edge hands control to the navigation rail. */
-    fun move(key: Int): Boolean {
+    fun move(key: Int, automatic: Boolean = false): Boolean {
         requested = null
+        if (key != DOWN) cancelWait()
+        advancing = key == DOWN || key == RIGHT
+        if (key == DOWN || key == UP) upwards = key == UP
         if (paths.isEmpty()) return key != LEFT
         if (more) {
             if (key == UP) select(lastRowIndex())
@@ -137,6 +194,7 @@ internal class CatalogFocus {
                 row < 0 && paths.size > 1 -> select(firstTile)
                 row + 1 < gridRows -> select(minOf(paths.lastIndex, selected + columns))
                 hasMore -> select(paths.size)
+                automatic -> waitingPath = paths[selected]
             }
         }
         return true

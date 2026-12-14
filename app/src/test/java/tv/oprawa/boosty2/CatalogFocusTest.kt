@@ -271,4 +271,91 @@ class CatalogFocusTest {
         focus.submit(order, true)
         assertEquals("/item-119", order[focus.index])
     }
+
+    @Test fun approachingPenultimateRowArmsPaginationButEntryAloneDoesNot() {
+        val focus = catalog(1, 13)
+        assertFalse(focus.nearEnd())
+        repeat(2) { focus.move(down, true) }
+        assertFalse(focus.nearEnd())
+        focus.move(down, true)
+        assertEquals(2, focus.row)
+        assertTrue(focus.nearEnd())
+        focus.move(up, true)
+        assertFalse(focus.nearEnd())
+        val tiny = catalog(1, 1)
+        assertFalse(tiny.nearEnd())
+        tiny.move(down, true)
+        assertTrue(tiny.nearEnd())
+    }
+
+    @Test fun holdingDownAtEdgePreservesColumnAndAppliesOnlyOneMove() {
+        val focus = catalog(3, 9, start = 7)
+        repeat(12) { focus.move(down, true) }
+        assertEquals(7, focus.index)
+        focus.submit(focus.refreshOrder(emptyList(), "more"), false)
+        assertEquals(7, focus.index)
+        focus.submit(cards(24), false)
+        assertEquals(10, focus.index)
+        focus.submit(cards(32), false)
+        assertEquals(10, focus.index)
+    }
+
+    @Test fun leavingTheEdgeCancelsDeferredMovement() {
+        for (key in listOf(up, left, right, 0)) {
+            val focus = catalog(2, 8, start = 5)
+            focus.move(down, true)
+            if (key == 0) focus.cancelWait() else focus.move(key, true)
+            val prior = focus.index
+            focus.submit(cards(14), false)
+            assertEquals(prior, focus.index)
+        }
+    }
+
+    @Test fun insertingNewItemsAboveDoesNotConsumeDownOrMoveFocusBackwards() {
+        val focus = catalog(3, 5, start = 4)
+        focus.move(down, true)
+        val newer = listOf("/new1", "/new2") + cards(5)
+        focus.submit(newer, false)
+        assertEquals(6, focus.index)
+        focus.submit(newer + cards(12).drop(5), false)
+        assertEquals(9, focus.index)
+    }
+
+    @Test fun pendingMoveHandlesHeroAndIncompleteRows() {
+        val focus = catalog(1, 1)
+        focus.move(down, true)
+        focus.submit(cards(5), false)
+        assertEquals(1, focus.index)
+        focus.select(4)
+        focus.move(down, true)
+        focus.submit(cards(6), false)
+        assertEquals(5, focus.index)
+    }
+
+    @Test fun retryIsFocusedOnlyAfterAnExplicitDownAtTheEdge() {
+        val focus = catalog(3, 9, start = 7)
+        focus.submit(focus.refreshOrder(cards(9), "retry"), true)
+        assertFalse(focus.more)
+        assertEquals(7, focus.index)
+        focus.submit(cards(9), false)
+        focus.move(down, true)
+        focus.submit(focus.refreshOrder(emptyList(), "retry"), true)
+        assertTrue(focus.more)
+        focus.move(up)
+        assertEquals(7, focus.index)
+    }
+
+    @Test fun prefetchRequestsExactlyOneOffscreenRowInTravelDirection() {
+        val focus = catalog(1, 9)
+        assertEquals(4..6, focus.prefetch(0, 3))
+        assertEquals(7..8, focus.prefetch(1, 6))
+        assertTrue(focus.prefetch(4, 8).isEmpty())
+        focus.select(7)
+        focus.move(up)
+        assertEquals(1..3, focus.prefetch(4, 8))
+        assertEquals(0..0, focus.prefetch(1, 6))
+        assertTrue(focus.prefetch(0, 3).isEmpty())
+        assertEquals(8..11, catalog(2, 16).prefetch(0, 7))
+        assertTrue(catalog(2, 0).prefetch(-1, -1).isEmpty())
+    }
 }

@@ -7,6 +7,49 @@ import static tv.oprawa.boosty2.PlayerControls.Action.*;
 public class PlayerControlsTest {
     private final PlayerControls controls = new PlayerControls();
 
+    @Test public void liveOffersOnlyNightPlayAndStatistics() {
+        PlayerControls live=new PlayerControls(true);
+        live.show(0);
+        assertEquals(PLAY,live.focus());
+        live.move(-1,10);
+        live.move(-1,20);
+        assertEquals(NIGHT,live.focus());
+        live.move(1,30);
+        assertEquals(PLAY,live.focus());
+        live.move(1,40);
+        live.move(1,50);
+        assertEquals(INFO,live.focus());
+        live.expire(4000,false,false);
+        assertTrue(live.visible());
+        live.expire(4000,true,false);
+        assertFalse(live.visible());
+        live.show(4100);
+        assertEquals(PLAY,live.focus());
+    }
+
+    @Test public void liveRejectsTimelineEvenForFiniteSeekableWindows() {
+        PlayerControls live=new PlayerControls(true);
+        for(boolean playing:new boolean[]{false,true}){
+            for(long length:new long[]{Long.MIN_VALUE,0,180_000,7_200_000}){
+                assertFalse(live.begin(76_000,length,playing));
+                live.step(1,5000);
+                assertFalse(live.seeking());
+                assertEquals(-1,live.target());
+                assertFalse(live.resumePlayback());
+                assertEquals(-1,live.finish(true,true,100));
+                assertFalse(live.visible());
+            }
+        }
+        live.show(200);
+        live.move(1,201);
+        assertFalse(live.begin(40_000,180_000,true));
+        assertTrue(live.visible());
+        assertEquals(INFO,live.focus());
+        PlayerControls recording=new PlayerControls(false);
+        assertTrue(recording.begin(40_000,180_000,true));
+        assertEquals(40_000,recording.finish(true,false,300));
+    }
+
     @Test public void toolbarStartsAtPlayAndStopsAtBothEnds() {
         controls.move(-1,0);
         assertFalse(controls.visible());

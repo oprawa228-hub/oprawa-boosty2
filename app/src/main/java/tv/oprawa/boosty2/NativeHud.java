@@ -37,7 +37,7 @@ final class NativeHud extends FrameLayout {
     private final ProgressBar loading;
     private final Runnable reveal=this::revealLoading, conceal=this::hideLoading;
     private final SimpleDateFormat time=new SimpleDateFormat("HH:mm",Locale.ROOT);
-    private boolean visible, playing, buffering, seekable, seeking, favorite, night, metrics;
+    private boolean visible, playing, buffering, seekable, seeking, favorite, night, metrics, live;
     private long shownAt, minute=-1;
     private float currentX, bufferedX, pendingX, statsWidth, edge;
     private Action focus=PLAY;
@@ -126,8 +126,15 @@ final class NativeHud extends FrameLayout {
             postDelayed(conceal,Math.max(0,400-(SystemClock.uptimeMillis()-shownAt)));
         }
     }
+    void updateLive(boolean play,PlayerControls controls,boolean stats){
+        live=true;
+        playing=play;focus=controls.focus();metrics=stats;
+        seeking=seekable=false;
+        refresh();
+    }
     void update(long pos,long length,long buffered,boolean play,String quality,float rate,
                 PlayerControls controls,boolean star,boolean stats){
+        live=false;
         this.quality=quality;
         this.speed=rate==1f?"":Float.toString(rate).replace('.',',')+"×";
         playing=play;focus=controls.focus();favorite=star;metrics=stats;
@@ -143,6 +150,9 @@ final class NativeHud extends FrameLayout {
             pendingX=x(controls.target(),length);
             pending=clock(controls.target());
         }
+        refresh();
+    }
+    private void refresh(){
         long now=System.currentTimeMillis();
         if(now/60000!=minute){
             minute=now/60000;
@@ -247,21 +257,39 @@ final class NativeHud extends FrameLayout {
                     label(c,author,77,by+5.5f,16,LIGHT,Paint.Align.LEFT);
                     c.save();c.translate(LEFT,y);title.draw(c);c.restore();
                 }
-                box(c,38,453,239,507,27,GROUP);
-                button(c,NIGHT,65,22);
-                button(c,AUTHOR,114,22);
-                button(c,INFO,163,22);
-                button(c,FAVORITE,212,22);
-                button(c,PLAY,480,28);
-                box(c,738,453,922,507,27,GROUP);
-                button(c,QUALITY,781,38);
-                button(c,SPEED,846,22);
-                button(c,SETTINGS,895,22);
+                if(live)livePanel(c);
+                else {
+                    box(c,38,453,239,507,27,GROUP);
+                    button(c,NIGHT,65,22);
+                    button(c,AUTHOR,114,22);
+                    button(c,INFO,163,22);
+                    button(c,FAVORITE,212,22);
+                    button(c,PLAY,480,28);
+                    box(c,738,453,922,507,27,GROUP);
+                    button(c,QUALITY,781,38);
+                    button(c,SPEED,846,22);
+                    button(c,SETTINGS,895,22);
+                }
             }
-            timeline(c);
+            if(!live)timeline(c);
         }
         if(rows.length>0)drawStats(c);
         c.restore();
+    }
+
+    private void livePanel(Canvas c){
+        String text=!playing?"Эфир на паузе":buffering?"Подключение":"В эфире";
+        type.setTextSize(14);
+        float right=LEFT+type.measureText(text)+36;
+        box(c,LEFT,21,right,49,7,playing&&!buffering?0xffcc203b:0xf028292e);
+        fill.setColor(playing&&!buffering?LIGHT:ORANGE);
+        c.drawCircle(LEFT+13,35,3.5f,fill);
+        label(c,text,LEFT+23,40,14,LIGHT,Paint.Align.LEFT);
+        box(c,38,453,92,507,27,GROUP);
+        button(c,NIGHT,65,22);
+        button(c,PLAY,480,28);
+        box(c,868,453,922,507,27,GROUP);
+        button(c,INFO,895,22);
     }
 
     private void timeline(Canvas c){
@@ -337,7 +365,7 @@ final class NativeHud extends FrameLayout {
         c.restore();
     }
     private void drawStats(Canvas c) {
-        float top = 28;
+        float top = live&&visible?61:28;
         box(c, LEFT, top, LEFT+statsWidth, top+45+rows.length*20, 13, 0xee111317);
         box(c, LEFT+15, top+13, LEFT+18, top+27, 1.5f, ORANGE);
         label(c, "Статистика", LEFT+26, top+25, 15, LIGHT, Paint.Align.LEFT);

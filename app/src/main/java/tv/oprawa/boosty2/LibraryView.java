@@ -196,26 +196,39 @@ final class LibraryView extends View {
         c.restore();
     }
 
+    private float rail;
+    void slide(float progress) {
+        rail=progress;
+        if(getVisibility()==VISIBLE)invalidate();
+    }
+    private float shift(){
+        return RailMotion.shift(rail)*getResources().getDisplayMetrics().density/Math.max(.001f,scale);
+    }
+
     private void row(Canvas c, Row row, float y, boolean focus) {
+        float right = RIGHT - shift();
         float middle = y + HEIGHT / 2f;
         int foreground = focus ? INK : LIGHT;
         int secondary = focus ? DARK_MUTED : MUTED;
-        box(c, LEFT, y, RIGHT - LEFT, HEIGHT, 14, focus ? LIGHT : 0xff1d2024);
+        box(c, LEFT, y, right - LEFT, HEIGHT, 14, focus ? LIGHT : 0xff1d2024);
         fill.setColor(row.color);
         c.drawCircle(LEFT + 40, middle, 23, fill);
         label(c, row.initials, LEFT + 40, middle, 18, LIGHT, medium, Paint.Align.CENTER);
+        c.save();
+        c.clipRect(LEFT + 77, y, right - (row.time.isEmpty() ? 65 : 248), y + HEIGHT);
         label(c, row.title, LEFT + 80, middle - 11, 18, foreground, medium, Paint.Align.LEFT);
         label(c, row.detail, LEFT + 80, middle + 13, 14, secondary, Typeface.DEFAULT, Paint.Align.LEFT);
+        c.restore();
         if (!row.time.isEmpty()) {
             boolean bar = row.entry.duration > 0;
-            label(c, row.time, RIGHT - 81, middle - (bar ? 7 : 0), 14, secondary, medium, Paint.Align.RIGHT);
+            label(c, row.time, right - 81, middle - (bar ? 7 : 0), 14, secondary, medium, Paint.Align.RIGHT);
             if (bar) {
-                box(c, RIGHT - 239, middle + 9, 158, 4, 2, focus ? 0xffd0d2d7 : 0xff3c4047);
-                if (row.progress > 0) box(c, RIGHT - 239, middle + 9, 158 * row.progress, 4, 2, ACCENT);
+                box(c, right - 239, middle + 9, 158, 4, 2, focus ? 0xffd0d2d7 : 0xff3c4047);
+                if (row.progress > 0) box(c, right - 239, middle + 9, 158 * row.progress, 4, 2, ACCENT);
             }
         }
         c.save();
-        c.translate(RIGHT - 38, middle);
+        c.translate(right - 38, middle);
         fill.setColor(focus ? ACCENT : 0xff303339);
         c.drawCircle(0, 0, 17, fill);
         fill.setColor(focus ? INK : LIGHT);
@@ -257,33 +270,37 @@ final class LibraryView extends View {
         c.save();
         c.translate(dx, dy);
         c.scale(scale, scale);
+        float slide = shift();
+        c.translate(slide,0);
         symbol(c, LEFT + 13, 44, 1.25f);
         label(c, favorites ? "Избранное" : "История", LEFT + 41, 44, 28, LIGHT,
                 Typeface.DEFAULT_BOLD, Paint.Align.LEFT);
-        hint(c, LEFT, 31, "←", "Меню");
+        if(rail==0) hint(c, LEFT, 31, "←", "Меню");
         if (rows.isEmpty()) {
+            c.translate(-slide/2,0);
             empty(c);
         } else {
-            label(c, count, RIGHT, 44, 15, MUTED, medium, Paint.Align.RIGHT);
+            label(c, count, RIGHT - slide, 44, 15, MUTED, medium, Paint.Align.RIGHT);
             for (int i = 0; i < PAGE && first + i < rows.size(); i++) {
-                row(c, rows.get(first + i), TOP + i * STRIDE, first + i == selected);
+                row(c, rows.get(first + i), TOP + i * STRIDE, first + i == selected && rail==0);
             }
             if (rows.size() > PAGE) {
                 float height = PAGE * STRIDE - (STRIDE - HEIGHT);
                 float thumb = height * PAGE / rows.size();
                 float top = TOP + (height - thumb) * first / (rows.size() - PAGE);
-                box(c, RIGHT + 12, TOP, 3, height, 1.5f, 0xff27292d);
-                box(c, RIGHT + 12, top, 3, thumb, 1.5f, 0xff727680);
+                box(c, RIGHT - slide + 12, TOP, 3, height, 1.5f, 0xff27292d);
+                box(c, RIGHT - slide + 12, top, 3, thumb, 1.5f, 0xff727680);
             }
-            hint(c, 146, 34, "ОК", "Открыть");
-            hint(c, 285, 116, "Удержать ОК",
+            if(rail==0) hint(c, 146, 34, "ОК", "Открыть");
+            if(rail==0) hint(c, 285, 116, "Удержать ОК",
                     favorites ? "Убрать из избранного" : "Добавить в избранное или убрать из него");
         }
         c.restore();
+        if(rail>0)c.drawColor(RailMotion.dim(rail));
     }
 
     private int hit(MotionEvent event) {
-        if (scale <= 0) return -1;
+        if (scale <= 0 || rail>0) return -1;
         float x = (event.getX() - dx) / scale;
         float y = (event.getY() - dy) / scale - TOP;
         if (x < LEFT || x > RIGHT || y < 0 || y >= PAGE * STRIDE || y % STRIDE >= HEIGHT) return -1;

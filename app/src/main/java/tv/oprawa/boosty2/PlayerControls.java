@@ -4,36 +4,48 @@ package tv.oprawa.boosty2;
 final class PlayerControls {
     enum Action { NIGHT, AUTHOR, INFO, FAVORITE, PLAY, QUALITY, SPEED, SETTINGS }
     private static final Action[] ORDER=Action.values();
+    private static final Action[] LIVE={Action.NIGHT,Action.PLAY,Action.INFO};
     private static final long TIMEOUT=3500;
-    private Action focus=Action.PLAY;
+    private final Action[] actions;
+    private final boolean live;
+    private final int playIndex;
+    private int index;
     private boolean bar, resume;
     private long hideAt, preview=-1, duration;
+
+    PlayerControls(){this(false);}
+    PlayerControls(boolean live){
+        this.live=live;
+        actions=live?LIVE:ORDER;
+        index=playIndex=live?1:Action.PLAY.ordinal();
+    }
 
     boolean seeking(){return preview>=0;}
     long target(){return preview;}
     boolean resumePlayback(){return seeking()&&resume;}
     boolean visible(){return bar;}
-    Action focus(){return focus;}
+    Action focus(){return actions[index];}
     void show(long now){
         if(seeking())return;
-        if(!bar)focus=Action.PLAY;
+        if(!bar)index=playIndex;
         bar=true;
         hideAt=now+TIMEOUT;
     }
     void hide(){
         bar=false;
-        focus=Action.PLAY;
+        index=playIndex;
     }
     void expire(long now,boolean playing,boolean busy){
         if(bar&&playing&&!busy&&now>=hideAt)hide();
     }
     void move(int dir,long now){
         if(!bar)return;
-        focus=ORDER[Math.max(0,Math.min(ORDER.length-1,focus.ordinal()+Integer.signum(dir)))];
+        index=Math.max(0,Math.min(actions.length-1,index+Integer.signum(dir)));
         show(now);
     }
     boolean begin(long position,long length,boolean playing){
-        if(length<=1000||seeking())return false;
+        // A live manifest can have a positive, seekable DVR window. It is not a recording.
+        if(live||length<=1000||seeking())return false;
         duration=length;
         resume=playing;
         preview=Math.max(0,Math.min(length-1000,position));

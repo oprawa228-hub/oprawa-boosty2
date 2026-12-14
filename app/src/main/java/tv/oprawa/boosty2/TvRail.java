@@ -13,13 +13,13 @@ import android.view.animation.PathInterpolator;
 
 import java.util.function.IntConsumer;
 
-/** Fixed 265dp overlay. Only the painted part of the panel intercepts touches. */
+/** Only the painted edge intercepts touches. The catalog follows this same animation. */
 final class TvRail extends View {
     static final int SEARCH = 0, HOME = 1, SUBS = 2, VIDEO = 3, FAV = 4,
             HISTORY = 5, SITE = 6, SETTINGS = 7;
     private static final String[] LABELS = {"Поиск", "Главная", "Подписки", "Видео",
             "Избранное", "История", "Сайт Boosty", "Настройки"};
-    private static final float COMPACT = 67, OPEN = 265, PAD = 13, HEIGHT = 41, STEP = 43;
+    private static final float COMPACT = RailMotion.COMPACT, PAD = 13, HEIGHT = 41, STEP = 43;
     private static final int MUTED = 0xffb7bbc1, WHITE = 0xfff8f9fa, INK = 0xff0b0c0e;
     private final Paint brush = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private final Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
@@ -31,6 +31,14 @@ final class TvRail extends View {
     private int active = HOME, selected = HOME, touched = -1;
     private boolean expanded;
     private IntConsumer listener;
+    interface Motion { void slide(float progress); }
+    private Motion motion;
+    void setMotion(Motion callback) { motion = callback; callback.slide(reveal); }
+    private void update(float progress) {
+        reveal = progress;
+        if (motion != null) motion.slide(progress);
+        invalidate();
+    }
 
     TvRail(Context context) {
         super(context);
@@ -44,11 +52,8 @@ final class TvRail extends View {
         play.lineTo(16.1f, 12);
         play.lineTo(10, 15.7f);
         play.close();
-        slide.setInterpolator(new PathInterpolator(.2f, 0, 0, 1));
-        slide.addUpdateListener(value -> {
-            reveal = (float) value.getAnimatedValue();
-            invalidate();
-        });
+        slide.setInterpolator(new PathInterpolator(.30f, .05f, .22f, 1f));
+        slide.addUpdateListener(value -> update((float) value.getAnimatedValue()));
         setClickable(true);
         setFocusable(false);
         setContentDescription(LABELS[HOME]);
@@ -75,10 +80,10 @@ final class TvRail extends View {
             float target = expanded ? 1 : 0;
             if (isShown() && isLaidOut() && ValueAnimator.areAnimatorsEnabled() && target != reveal) {
                 slide.setFloatValues(reveal, target);
-                slide.setDuration(Math.round(192 * Math.abs(target - reveal)));
+                slide.setDuration(Math.round(RailMotion.DURATION * Math.abs(target - reveal)));
                 slide.start();
             } else {
-                reveal = target;
+                update(target);
             }
         }
         invalidate();
@@ -86,7 +91,7 @@ final class TvRail extends View {
 
     @Override protected void onDetachedFromWindow() {
         slide.cancel();
-        reveal = expanded ? 1 : 0;
+        update(expanded ? 1 : 0);
         super.onDetachedFromWindow();
     }
 
@@ -101,7 +106,7 @@ final class TvRail extends View {
     }
 
     private float width() {
-        return COMPACT + reveal * (OPEN - COMPACT);
+        return COMPACT + RailMotion.shift(reveal);
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -120,7 +125,7 @@ final class TvRail extends View {
             boolean focus = expanded && item == selected;
             float y = top(item);
             float cy = y + HEIGHT * rowScale / 2;
-            if (focus || item == active) {
+            if (focus || (!expanded && item == active)) {
                 brush.setColor(focus ? WHITE : 0xff252729);
                 canvas.drawRoundRect(PAD, y, width - PAD, y + HEIGHT * rowScale, 11, 11, brush);
             }
@@ -137,7 +142,7 @@ final class TvRail extends View {
             canvas.restore();
             if (reveal > 0) {
                 brush.setTypeface(focus || item == active ? medium : Typeface.DEFAULT);
-                brush.setAlpha(Math.round(reveal * 255));
+                brush.setAlpha(Math.round(RailMotion.labels(reveal) * 255));
                 canvas.drawText(LABELS[item], 65, cy - (brush.ascent() + brush.descent()) / 2, brush);
                 if (focus && reveal > .93f) {
                     float x = width - PAD - 22;
