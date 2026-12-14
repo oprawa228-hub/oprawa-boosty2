@@ -16,10 +16,10 @@ final class RemotePointer extends View {
     private final float density;
     private View surface;
     private float x, y;
-    private boolean shown;
+    private final Runnable notifySite = this::hover;
     private int direction;
     private long started, lastMove, lastScroll;
-    private final Runnable disappear = () -> { shown = false; invalidate(); };
+    private final Runnable disappear = () -> setAlpha(0f);
     private final Runnable travel = new Runnable() {
         @Override public void run() {
             if (direction == 0) return;
@@ -34,6 +34,7 @@ final class RemotePointer extends View {
     RemotePointer(Context c) {
         super(c);
         density = getResources().getDisplayMetrics().density;
+        setAlpha(0f);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
@@ -41,30 +42,49 @@ final class RemotePointer extends View {
         stop();
         surface = target;
         x = y = -1;
-        post(this::display);
+    }
+
+    void centerClick() {
+        stop();
+        x = y = -1;
+        bound();
+        long now = SystemClock.uptimeMillis();
+        touch(now, now, MotionEvent.ACTION_DOWN, x, y);
+        touch(now, now, MotionEvent.ACTION_UP, x, y);
     }
 
     void stop() {
         release();
+        removeCallbacks(notifySite);
         removeCallbacks(disappear);
         disappear.run();
     }
 
     void release() {
+        if (direction != 0) {
+            removeCallbacks(notifySite);
+            postDelayed(notifySite, 45);
+        }
         direction = 0;
         removeCallbacks(travel);
     }
 
-    void display() {
-        if (getWidth() == 0 || getHeight() == 0) return;
+    private void bound() {
+        View stage = (View) getParent();
+        if (stage == null || stage.getWidth() == 0 || stage.getHeight() == 0) return;
         if (x < 0 || y < 0) {
-            x = getWidth() / 2f;
-            y = getHeight() / 2f;
+            x = stage.getWidth() / 2f;
+            y = stage.getHeight() / 2f;
         }
-        x = Math.min(getWidth() - 2, Math.max(2, x));
-        y = Math.min(getHeight() - 2, Math.max(2, y));
-        shown = true;
-        invalidate();
+        x = Math.min(stage.getWidth() - 2, Math.max(2, x));
+        y = Math.min(stage.getHeight() - 2, Math.max(2, y));
+    }
+
+    void display() {
+        bound();
+        setTranslationX(x - getWidth() / 2f);
+        setTranslationY(y - getHeight() / 2f);
+        setAlpha(1f);
         removeCallbacks(disappear);
         postDelayed(disappear, 3400);
     }
@@ -73,6 +93,8 @@ final class RemotePointer extends View {
         int key = event.getKeyCode();
         if (direction == key) return;
         release();
+        removeCallbacks(notifySite);
+        bound();
         direction = key;
         started = SystemClock.uptimeMillis();
         step(key, 9);
@@ -81,19 +103,23 @@ final class RemotePointer extends View {
     }
 
     private void step(int key, float dp) {
-        display();
+        View stage = (View) getParent();
+        if (stage == null) return;
         float delta = dp * density;
         if (key == KEYCODE_DPAD_LEFT) x -= delta;
         if (key == KEYCODE_DPAD_RIGHT) x += delta;
         if (key == KEYCODE_DPAD_UP) y -= delta;
         if (key == KEYCODE_DPAD_DOWN) y += delta;
         long now = SystemClock.uptimeMillis();
-        if ((y < 0 || y >= getHeight()) && now - lastScroll > 380) {
-            scroll(y < 0 ? -1 : 1);
+        if ((y < 0 || y >= stage.getHeight()) && now - lastScroll > 380 && surface instanceof android.webkit.WebView) {
+            int sign = y < 0 ? -1 : 1;
+            y = sign < 0 ? 2 : stage.getHeight() - 2;
+            scroll(sign);
             lastScroll = now;
         }
+        x = Math.max(2, x);
+        y = Math.max(2, y);
         display();
-        hover();
     }
 
     private void hover() {
@@ -118,6 +144,7 @@ final class RemotePointer extends View {
     }
 
     void click() {
+        removeCallbacks(notifySite);
         display();
         long now = SystemClock.uptimeMillis();
         touch(now, now, MotionEvent.ACTION_DOWN, x, y);
@@ -126,9 +153,10 @@ final class RemotePointer extends View {
 
     // One drag over the column under the cursor also works inside scrollable dialogs.
     void scroll(int sign) {
+        if (!(surface instanceof android.webkit.WebView)) return;
         display();
         long now = SystemClock.uptimeMillis();
-        float h = getHeight();
+        float h = surface.getHeight();
         float start = h * (.50f + sign * .22f);
         float end = h - start;
         touch(now - 300, now - 300, MotionEvent.ACTION_DOWN, x, start);
@@ -140,9 +168,8 @@ final class RemotePointer extends View {
     }
 
     @Override protected void onDraw(Canvas canvas) {
-        if (!shown) return;
         canvas.save();
-        canvas.translate(x, y);
+        canvas.translate(getWidth() / 2f, getHeight() / 2f);
         canvas.scale(density, density);
         ink.setStyle(Paint.Style.STROKE);
         ink.setStrokeWidth(4.5f);
