@@ -19,6 +19,7 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.Log;
@@ -27,6 +28,8 @@ import androidx.media3.exoplayer.DecoderCounters;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import okhttp3.Dns;
 import okhttp3.OkHttpClient;
@@ -35,6 +38,7 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
@@ -116,8 +120,10 @@ final class NativePlayer implements Player.Listener {
         });
         String appAgent=ua==null||ua.trim().isEmpty()?"OprawaBoosty/2.0 (Android TV)":ua;
         OkHttpDataSource.Factory http=new OkHttpDataSource.Factory(HTTP).setUserAgent(appAgent);
+        DefaultRenderersFactory renderers=new DefaultRenderersFactory(a).setEnableDecoderFallback(true);
+        if(live)renderers.setMediaCodecSelector(NativePlayer::liveDecoders);
         player=new ExoPlayer.Builder(a)
-                .setRenderersFactory(new DefaultRenderersFactory(a).setEnableDecoderFallback(true))
+                .setRenderersFactory(renderers)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(http))
                 .setLoadControl(new DefaultLoadControl.Builder()
                         .setBufferDurationsMs(16000,60000,1500,3500).build())
@@ -128,6 +134,22 @@ final class NativePlayer implements Player.Listener {
         player.addListener(this);
         quality=live?AUTO:prefs.getInt("nativeHeight",AUTO);
         if(quality<0||(!options.sources.containsKey(quality)&&!options.adaptive()))quality=AUTO;
+    }
+
+    // Goldfish reports adaptive H.264 but keeps its first output size across resolution
+    // changes. Reconfigure that codec on a size change. Leave hardware TV decoders alone.
+    private static List<MediaCodecInfo> liveDecoders(String mime,boolean secure,boolean tunneling)
+            throws androidx.media3.exoplayer.mediacodec.MediaCodecUtil.DecoderQueryException {
+        List<MediaCodecInfo> codecs=MediaCodecSelector.DEFAULT.getDecoderInfos(mime,secure,tunneling);
+        if(!MimeTypes.VIDEO_H264.equals(mime))return codecs;
+        List<MediaCodecInfo> result=new ArrayList<>(codecs);
+        for(int i=0;i<result.size();i++){
+            MediaCodecInfo c=result.get(i);
+            if(c.adaptive&&"c2.goldfish.h264.decoder".equals(c.name))
+                result.set(i,MediaCodecInfo.newInstance(c.name,c.mimeType,c.codecMimeType,c.capabilities,
+                        c.hardwareAccelerated,c.softwareOnly,c.vendor,true,c.secure));
+        }
+        return result;
     }
 
     void open(long startMs){
@@ -145,6 +167,8 @@ final class NativePlayer implements Player.Listener {
         drops.reset();healthySince=0;observedHeight=0;
         positionBeforeError=live?0:Math.max(0,time);
         if(source==0||(live&&source!=HLS&&source!=DASH)){failure();return;}
+        // Overrides belong to the previous manifest, including after HLS/DASH failover.
+        if(live)quality=AUTO;
         applyLimit();
         String mime=source==HLS?MimeTypes.APPLICATION_M3U8:source==DASH?MimeTypes.APPLICATION_MPD:MimeTypes.VIDEO_MP4;
         MediaItem media=new MediaItem.Builder().setUri(options.sources.get(source)).setMimeType(mime).build();
@@ -159,9 +183,11 @@ final class NativePlayer implements Player.Listener {
     private void applyLimit(){
         int h=options.limit(quality);
         int w=h>=1080?1920:h>=720?1280:h>=480?854:(h*16+8)/9;
-        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+        var params=player.getTrackSelectionParameters().buildUpon()
                 .setMaxVideoSize(w,h).setMaxVideoFrameRate(60)
-                .setPreferredVideoMimeTypes(MimeTypes.VIDEO_H264).build());
+                .setPreferredVideoMimeTypes(MimeTypes.VIDEO_H264);
+        if(live)params.clearOverridesOfType(C.TRACK_TYPE_VIDEO);
+        player.setTrackSelectionParameters(params.build());
     }
     private void fit(){
         if(closed)return;
@@ -260,7 +286,7 @@ final class NativePlayer implements Player.Listener {
         hud.controls(shown,night);
         hud.buffering(free&&buffering&&!seeking);
         if(shown){
-            if(live)hud.updateLive(player.getPlayWhenReady(),controls,metrics);
+            if(live)hud.updateLive(player.getPlayWhenReady(),controls,qualityLabel(quality),metrics);
             else hud.update(player.getCurrentPosition(),player.getDuration(),player.getBufferedPosition(),
                     player.getPlayWhenReady(),qualityLabel(quality),player.getPlaybackParameters().speed,
                     controls,starred,metrics);
@@ -452,7 +478,52 @@ final class NativePlayer implements Player.Listener {
         d.setOnCancelListener(x->{if(failed)leave(false);});
         d.show();
     }
+    // Only the active manifest can tell us which live variants actually exist.
+    // Prefer the current video group when multiple codecs have the same height.
+    private TreeMap<Integer,TrackSelectionOverride> liveVariants(Tracks tracks){
+        TreeMap<Integer,TrackSelectionOverride> variants=new TreeMap<>();
+        for(Tracks.Group group:tracks.getGroups()){
+            if(group.getType()!=C.TRACK_TYPE_VIDEO)continue;
+            for(int i=0;i<group.length;i++){
+                int h=group.getTrackFormat(i).height;
+                if(h<=0||!group.isTrackSupported(i))continue;
+                if(group.isSelected()||!variants.containsKey(h))
+                    variants.put(h,new TrackSelectionOverride(group.getMediaTrackGroup(),i));
+            }
+        }
+        return variants;
+    }
+    private void selectLiveQuality(int height,Tracks tracks){
+        if(closed||failed)return;
+        TrackSelectionOverride choice=height==AUTO?null:liveVariants(tracks).get(height);
+        quality=choice==null?AUTO:height;
+        if(choice==null)applyLimit();
+        else player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                .setOverrideForType(choice).build());
+        render();
+    }
+    @Override public void onTracksChanged(Tracks tracks){
+        if(!live||closed||failed||quality==AUTO||tracks.isEmpty())return;
+        // A new period can replace the group even while keeping the same heights.
+        for(Tracks.Group group:tracks.getGroups()){
+            if(group.getType()==C.TRACK_TYPE_VIDEO&&group.isSelected()&&
+                    player.getTrackSelectionParameters().overrides.containsKey(group.getMediaTrackGroup()))return;
+        }
+        if(tracks.isTypeSelected(C.TRACK_TYPE_VIDEO))selectLiveQuality(quality,tracks);
+    }
+    private void liveQualities(){
+        List<Integer> levels=new ArrayList<>();
+        levels.add(AUTO);
+        levels.addAll(liveVariants(player.getCurrentTracks()).descendingKeySet());
+        List<String> labels=new ArrayList<>();
+        for(int h:levels)labels.add(qualityLabel(h));
+        menu("Качество видео",labels,Math.max(0,levels.indexOf(quality)),index->{
+            // Resolve again after the dialog; the playlist may have changed.
+            selectLiveQuality(levels.get(index),player.getCurrentTracks());
+        });
+    }
     private void qualities(){
+        if(live){liveQualities();return;}
         videoHeights();
         List<Integer> levels=options.levels(knownHeights);
         List<String> labels=new ArrayList<>();
@@ -468,9 +539,12 @@ final class NativePlayer implements Player.Listener {
     }
     private void settings(){
         if(live){
-            menu("Прямой эфир",java.util.Arrays.asList(metrics?"Скрыть статистику":"Статистика эфира",
-                    "Открыть на сайте Boosty","К каталогу"),-1,i->{
-                if(i==0)toggleStats();else leave(i==1);
+            menu("Прямой эфир",java.util.Arrays.asList("Качество видео","Вернуться в эфир",
+                    metrics?"Скрыть статистику":"Статистика эфира","Открыть на сайте Boosty","К каталогу"),-1,i->{
+                if(i==0)ui.post(this::qualities);
+                if(i==1){player.seekToDefaultPosition();player.play();reveal();}
+                if(i==2)toggleStats();
+                if(i>=3)leave(i==3);
             });
             return;
         }

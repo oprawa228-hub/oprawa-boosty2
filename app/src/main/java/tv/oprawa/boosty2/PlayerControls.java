@@ -4,7 +4,7 @@ package tv.oprawa.boosty2;
 final class PlayerControls {
     enum Action { NIGHT, AUTHOR, INFO, FAVORITE, PLAY, QUALITY, SPEED, SETTINGS }
     private static final Action[] ORDER=Action.values();
-    private static final Action[] LIVE={Action.NIGHT,Action.PLAY,Action.INFO};
+    private static final Action[] LIVE={Action.NIGHT,Action.INFO,Action.PLAY,Action.QUALITY,Action.SETTINGS};
     private static final long TIMEOUT=3500;
     private final Action[] actions;
     private final boolean live;
@@ -17,7 +17,7 @@ final class PlayerControls {
     PlayerControls(boolean live){
         this.live=live;
         actions=live?LIVE:ORDER;
-        index=playIndex=live?1:Action.PLAY.ordinal();
+        index=playIndex=java.util.Arrays.asList(actions).indexOf(Action.PLAY);
     }
 
     boolean seeking(){return preview>=0;}

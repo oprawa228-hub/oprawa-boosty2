@@ -126,8 +126,9 @@ final class NativeHud extends FrameLayout {
             postDelayed(conceal,Math.max(0,400-(SystemClock.uptimeMillis()-shownAt)));
         }
     }
-    void updateLive(boolean play,PlayerControls controls,boolean stats){
+    void updateLive(boolean play,PlayerControls controls,String quality,boolean stats){
         live=true;
+        this.quality=quality;
         playing=play;focus=controls.focus();metrics=stats;
         seeking=seekable=false;
         refresh();
@@ -285,11 +286,13 @@ final class NativeHud extends FrameLayout {
         fill.setColor(playing&&!buffering?LIGHT:ORANGE);
         c.drawCircle(LEFT+13,35,3.5f,fill);
         label(c,text,LEFT+23,40,14,LIGHT,Paint.Align.LEFT);
-        box(c,38,453,92,507,27,GROUP);
+        box(c,38,453,141,507,27,GROUP);
         button(c,NIGHT,65,22);
+        button(c,INFO,114,22);
         button(c,PLAY,480,28);
-        box(c,868,453,922,507,27,GROUP);
-        button(c,INFO,895,22);
+        box(c,787,453,922,507,27,GROUP);
+        button(c,QUALITY,830,38);
+        button(c,SETTINGS,895,22);
     }
 
     private void timeline(Canvas c){

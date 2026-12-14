@@ -7,24 +7,41 @@ import static tv.oprawa.boosty2.PlayerControls.Action.*;
 public class PlayerControlsTest {
     private final PlayerControls controls = new PlayerControls();
 
-    @Test public void liveOffersOnlyNightPlayAndStatistics() {
+    @Test public void liveStartsAtPlayAndStopsAtBothEnds() {
         PlayerControls live=new PlayerControls(true);
         live.show(0);
         assertEquals(PLAY,live.focus());
-        live.move(-1,10);
-        live.move(-1,20);
-        assertEquals(NIGHT,live.focus());
-        live.move(1,30);
+        for(PlayerControls.Action expected:new PlayerControls.Action[]{INFO,NIGHT,NIGHT}){
+            live.move(-1,10);
+            assertEquals(expected,live.focus());
+        }
+        for(PlayerControls.Action expected:new PlayerControls.Action[]{INFO,PLAY,QUALITY,SETTINGS,SETTINGS}){
+            live.move(1,20);
+            assertEquals(expected,live.focus());
+        }
+        live.move(-1,30);
+        assertEquals(QUALITY,live.focus());
+        live.move(-1,40);
         assertEquals(PLAY,live.focus());
-        live.move(1,40);
-        live.move(1,50);
-        assertEquals(INFO,live.focus());
-        live.expire(4000,false,false);
-        assertTrue(live.visible());
-        live.expire(4000,true,false);
-        assertFalse(live.visible());
-        live.show(4100);
-        assertEquals(PLAY,live.focus());
+    }
+
+    @Test public void liveMenuKeepsFocusUntilToolbarCloses() {
+        PlayerControls live=new PlayerControls(true);
+        for(PlayerControls.Action action:new PlayerControls.Action[]{QUALITY,SETTINGS}){
+            live.show(0);
+            assertEquals(PLAY,live.focus());
+            live.move(1,10);
+            if(action==SETTINGS)live.move(1,20);
+            live.expire(4000,true,true);
+            assertTrue(live.visible());
+            live.show(4100);
+            assertEquals(action,live.focus());
+            live.expire(7600,false,false);
+            assertTrue(live.visible());
+            live.expire(7600,true,false);
+            assertFalse(live.visible());
+            assertEquals(PLAY,live.focus());
+        }
     }
 
     @Test public void liveRejectsTimelineEvenForFiniteSeekableWindows() {
@@ -44,7 +61,7 @@ public class PlayerControlsTest {
         live.move(1,201);
         assertFalse(live.begin(40_000,180_000,true));
         assertTrue(live.visible());
-        assertEquals(INFO,live.focus());
+        assertEquals(QUALITY,live.focus());
         PlayerControls recording=new PlayerControls(false);
         assertTrue(recording.begin(40_000,180_000,true));
         assertEquals(40_000,recording.finish(true,false,300));
